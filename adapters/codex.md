@@ -1,0 +1,56 @@
+# Using duplication-guard with Codex (and similar AGENTS.md-driven tools)
+
+Codex CLI/IDE reads `AGENTS.md` from the project root (and nested `AGENTS.md`
+files closer to the code being edited) as its instructions source. There is
+no native slash command mechanism, so this integration is prose-only.
+
+1. Open (or create) `AGENTS.md` at the root of the target project.
+2. Paste the full contents of `adapters/AGENTS.md.snippet.md` from this skill
+   into it, under its own `## Duplication guard` heading (already included in
+   the snippet).
+3. If the project has sub-packages with their own `AGENTS.md`, you only need
+   the snippet at the root unless a sub-package has a distinct shared-code
+   convention worth calling out explicitly (e.g. a monorepo package that uses
+   `packages/ui` instead of `src/shared`).
+
+Since Codex has no `/audit`, `/toggle`, `/status` commands, use the
+natural-language equivalents listed in the snippet directly in the Codex
+chat/session:
+
+- "Audit this repository for duplication"
+- "Disable hardcoded text extraction for this project"
+- "Show duplication-guard status"
+
+## Running the scanner: reference it in place — do not copy `scan.js` alone
+
+`scripts/scan.js` depends on the `ignore` npm package (see this skill's own
+`README.md` → "Install") to correctly apply `.gitignore` rules. That
+dependency lives in **this skill's own `node_modules/`**, found automatically
+by Node because `scan.js` sits right next to it. Copying just `scan.js` by
+itself into the target project (the old advice this file used to give)
+breaks that resolution: the script still runs and still prints valid JSON —
+it degrades gracefully rather than crashing — but `.gitignore` filtering
+silently stops working, with only a stderr warning to notice it by.
+
+Instead, add a line to `AGENTS.md` telling Codex to invoke the script from
+wherever this skill is actually installed, passing the target project's path
+as the argument — nothing needs to be copied into the project at all:
+
+```bash
+node /absolute/path/to/duplication-guard/scripts/scan.js .
+```
+
+Replace `/absolute/path/to/duplication-guard` with wherever you placed this
+skill on disk, and run the command from the project root (or pass its
+absolute path instead of `.`). This keeps `node_modules/ignore` correctly
+resolved next to `scan.js` regardless of which project is being audited, and
+means there's nothing to re-copy or fall out of sync if the skill itself is
+later updated.
+
+If you'd rather Codex have a fully self-contained copy inside the target
+project's own repo, copy the whole skill directory over —
+`scripts/scan.js`, `package.json`, and `node_modules/` together, or run `npm
+install` in the destination after copying — never `scan.js` by itself.
+
+Config file location is unchanged: `.duplication-guard/config.json` at the
+project root, seeded from `config.default.json`.

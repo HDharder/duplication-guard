@@ -1,0 +1,257 @@
+# duplication-guard self-check example
+
+This is a minimal, intentionally broken project used to validate that
+`duplication-guard`'s `/audit` flow works end to end. It ships with
+`hardcoded_text_extraction: true` and an empty `ignore_patterns` array in
+`.duplication-guard/config.json` (CSS-class noise is filtered by context
+now, not by regex — see issues 7–9 below), so all of the seeded issues below
+are in scope.
+
+## Seeded issues
+
+1. **Duplicated component (brace-bodied)**:
+   [`src/components/CountrySelect.jsx`](src/components/CountrySelect.jsx) and
+   [`src/components/LanguageSelect.jsx`](src/components/LanguageSelect.jsx)
+   are near-identical `<select>` wrappers that differ only in the option list
+   and label text. Should be centralized into a single generic
+   `Select`/`OptionSelect` component under `src/shared/components/`.
+2. **Duplicated component (destructured-props, parenthesized-JSX body, no
+   explicit braces)**:
+   [`src/components/AvatarNoBraces.jsx`](src/components/AvatarNoBraces.jsx)
+   and
+   [`src/components/UserBadgeNoBraces.jsx`](src/components/UserBadgeNoBraces.jsx)
+   are the same shape (`const X = ({ a, b }) => (<div>...</div>);`) with
+   different names/props. Kept here as a regression fixture.
+3. **Duplicated component (curried HOC / arrow-returning-arrow, no explicit
+   braces on the outer function)**:
+   [`src/components/CurryHOC1.jsx`](src/components/CurryHOC1.jsx) and
+   [`src/components/CurryHOC2.jsx`](src/components/CurryHOC2.jsx) are both
+   `const withX = (Component) => (props) => { ... };` (5 real lines). Kept
+   here as a regression fixture.
+4. **Repeated hardcoded text (mixed quoted + JSX-text)**: the phrase
+   `"Something went wrong. Please try again later."` appears as a quoted
+   string in [`src/pages/SignupPage.jsx`](src/pages/SignupPage.jsx) and
+   [`src/pages/ProfilePage.jsx`](src/pages/ProfilePage.jsx), and as plain JSX
+   text (no quotes) in
+   [`src/components/ErrorBanner.jsx`](src/components/ErrorBanner.jsx) and
+   [`src/pages/ErrorPage.jsx`](src/pages/ErrorPage.jsx).
+5. **Repeated hardcoded text, plain lowercase with no punctuation**: the
+   phrases `"add to cart"` and `"no items found in your cart"` repeat as JSX
+   text across [`src/pages/CartPage.jsx`](src/pages/CartPage.jsx) and
+   [`src/pages/MiniCartPage.jsx`](src/pages/MiniCartPage.jsx) (which are also
+   a structural duplicate of each other).
+6. **Repeated hardcoded text containing a hyphenated English word**: the
+   phrase `"check-in is available now"` repeats as JSX text across
+   [`src/pages/CheckInBanner1.jsx`](src/pages/CheckInBanner1.jsx) and
+   [`src/pages/CheckInBanner2.jsx`](src/pages/CheckInBanner2.jsx). A
+   shape-based (regex) CSS-class filter cannot get this right: any regex
+   loose enough to catch real Tailwind classes containing a single
+   hyphenated token also catches this phrase. Resolved correctly because
+   CSS-class filtering is context-based, not shape-based.
+7. **Noise case, filtered by context, scoped per file**: the Tailwind class
+   string `"border rounded px-2 py-1 text-sm"` repeats as a real
+   `className="..."` value across `CountrySelect.jsx`, `LanguageSelect.jsx`,
+   and [`src/components/StyledCard.jsx`](src/components/StyledCard.jsx); and
+   `"avatar"` similarly repeats across `AvatarNoBraces.jsx` and
+   `UserBadgeNoBraces.jsx`. All should appear in `classAttributeValuesExcluded`
+   (each entry naming its own file) and never in `repeatedStrings`.
+8. **Same text as both a class attribute AND legitimate copy, in different
+   files — must NOT be excluded globally**:
+   [`src/components/IconButton.jsx`](src/components/IconButton.jsx) has
+   `className="active"`. Separately,
+   [`src/components/StatusLabel1.jsx`](src/components/StatusLabel1.jsx) and
+   [`src/components/StatusLabel2.jsx`](src/components/StatusLabel2.jsx) — files
+   completely unrelated to `IconButton` — both render `<span>active</span>` as
+   plain UI copy. `"active"` must appear in `classAttributeValuesExcluded`
+   scoped to `IconButton.jsx` only, **and** in `repeatedStrings` for the two
+   status labels. An earlier version of the CSS-class exclusion was global
+   (any file using a value as a class removed that value from
+   `repeatedStrings` project-wide), which silently dropped this exact case;
+   exclusion is now scoped per (value, file) occurrence instead.
+9. **Dynamic template literal — must produce no candidate at all**:
+   [`src/components/DynamicClass1.jsx`](src/components/DynamicClass1.jsx) and
+   [`src/components/DynamicClass2.jsx`](src/components/DynamicClass2.jsx) both
+   use `` className={`border rounded ${active ? 'bg-blue' : 'bg-gray'}`} ``.
+   This is discarded entirely (not partially reported) because it contains
+   `${` — it isn't static text, so it's never a valid centralize-this-text
+   candidate regardless of CSS-class or repetition logic.
+10. **Numeric comparison in a plain `.ts` file — must not be misread as UI
+    text**: [`src/utils/checkA.ts`](src/utils/checkA.ts) and
+    [`src/utils/checkB.ts`](src/utils/checkB.ts) both contain
+    `x > 5 && y < 10`. Because JSX-text extraction is restricted to
+    `.jsx`/`.tsx`/`.vue`/`.svelte`, this never gets misread as a repeated
+    `"5 && y"` UI-text fragment.
+11. **HTML embedded in a plain `.js` string — must produce exactly one clean
+    candidate, not a redundant fragment**:
+    [`src/utils/buildEmail.js`](src/utils/buildEmail.js) and
+    [`src/utils/buildEmail2.js`](src/utils/buildEmail2.js) both
+    `return "<div>Please confirm your account</div>";`. This should appear
+    once in `repeatedStrings` as a whole `"string-literal"`, with no
+    accompanying `"jsx-text"` fragment for `"Please confirm your account"`
+    (`.js` is excluded from JSX-text extraction).
+12. **TS generic arrow function — must be recognized as a declaration**:
+    [`src/utils/identity1.ts`](src/utils/identity1.ts) and
+    [`src/utils/identity2.ts`](src/utils/identity2.ts) both define
+    `const identityN = <T,>(value: T): T => { ... }`. Should appear as a
+    structural duplicate group.
+13. **Anonymous `export default` arrow function — must be recognized as a
+    declaration**: [`src/pages/AnonDefault1.jsx`](src/pages/AnonDefault1.jsx)
+    and [`src/pages/AnonDefault2.jsx`](src/pages/AnonDefault2.jsx) both do
+    `export default ({ title }) => { ... }` with no `const`/name at all —
+    the common shape of a single-component Next.js/React page file. Should
+    appear as a structural duplicate group (and their shared
+    `"welcome to the page"` JSX text should also appear in `repeatedStrings`).
+14. **Single bare-parameter arrow function (no parens) — must be recognized
+    as a declaration**:
+    [`src/utils/SingleParamArrow1.jsx`](src/utils/SingleParamArrow1.jsx) and
+    [`src/utils/SingleParamArrow2.jsx`](src/utils/SingleParamArrow2.jsx) both
+    define `const nameN = x => { ... }`. Should appear as a structural
+    duplicate group.
+15. **`.gitignore` with globs and negation — must be respected correctly**:
+    this directory's own [`.gitignore`](.gitignore) excludes
+    `*.generated.js` (matching [`schema.generated.js`](../schema.generated.js)
+    at the repo root — see note below) and `src/sub/*`, while
+    `!src/sub/keepme.jsx` re-includes
+    [`src/sub/keepme.jsx`](src/sub/keepme.jsx) specifically.
+    [`src/sub/dropme.jsx`](src/sub/dropme.jsx) must never be scanned; its
+    sibling `keepme.jsx` must be. (Requires the `ignore` npm package — see
+    root README's "Install" section; a hand-rolled prefix/equality matcher
+    cannot express either rule correctly.)
+16. **`className={"..."}` (static string in a JSX expression container) —
+    must be recognized as a class attribute, not mixed into repeated-text
+    detection**:
+    [`src/components/BracedClassName1.jsx`](src/components/BracedClassName1.jsx)
+    uses `className={"flex items-center wrapped-brace"}`. Separately,
+    [`src/pages/BracedClassCopyA.jsx`](src/pages/BracedClassCopyA.jsx) and
+    [`src/pages/BracedClassCopyB.jsx`](src/pages/BracedClassCopyB.jsx) render
+    the identical phrase as plain JSX text. Before this was fixed, the
+    braced form wasn't recognized as a class attribute at all, so its quoted
+    content leaked in via the generic string-literal extractor and merged
+    into the *same* `repeatedStrings` entry as the two legitimate copy
+    files (3 files instead of 2, mixing class noise with a real duplicate).
+    Now `"flex items-center wrapped-brace"` should appear in
+    `classAttributeValuesExcluded` scoped to `BracedClassName1.jsx` only,
+    and separately in `repeatedStrings` for just the two `BracedClassCopy*`
+    files.
+17. **A stray `{` inside a `//` comment must not corrupt block extraction for
+    the rest of the file**:
+    [`src/components/CommentBraceFile1.jsx`](src/components/CommentBraceFile1.jsx)
+    defines `FirstFunc1` (whose body contains a `//` comment with an
+    unbalanced `{` in the comment text) immediately followed by `SecondFunc1`
+    in the same file. `SecondFunc1`'s body is structurally identical to
+    `SecondFunc2` in
+    [`src/components/CommentBraceFile2.jsx`](src/components/CommentBraceFile2.jsx).
+    Before this was fixed, the stray `{` inflated `FirstFunc1`'s brace-depth
+    count, making its extracted block "leak" past its real closing brace and
+    swallow `SecondFunc1` entirely — so `SecondFunc1` was never recognized as
+    its own declaration and never matched `SecondFunc2`. Should now appear as
+    a structural duplicate group.
+18. **A `//` inside a URL string must not be treated as a real comment (the
+    comment fix), and the two functions are EXPECTED to still appear as a
+    raw structural candidate afterward (not a bug)**:
+    [`src/api/UrlDiffer1.jsx`](src/api/UrlDiffer1.jsx) fetches users;
+    [`src/api/UrlDiffer2.jsx`](src/api/UrlDiffer2.jsx) deletes *all* orders —
+    genuinely opposite operations. Before the comment fix, the naive
+    regex-based comment stripper treated the `//` inside
+    `'https://api.example.com/...'` as a real line comment and deleted
+    everything after it on that line, corrupting the hash input for reasons
+    unrelated to the two functions' real structure. That part is fixed:
+    `stripCommentsAwareOfStrings` now correctly leaves the URL (and the
+    `fetchUsers(url)` / `deleteAllOrders(url)` calls after it) intact. An
+    earlier revision additionally made `normalizeForHash` preserve
+    call-target identifier names specifically, so these two would stop
+    matching structurally — that part was **deliberately reverted**:
+    `normalizeForHash` blinds every identifier (including call targets) to
+    a generic token on purpose, because `SKILL.md` promises to catch
+    duplication by purpose, not literal text, which requires seeing past a
+    renamed helper (e.g. `trackEvent(...)` vs. `logEvent(...)`, identical
+    body — see the `TrackerA`/`TrackerB`-style case this scanner must still
+    catch). The tradeoff is that `UrlDiffer1.jsx`/`UrlDiffer2.jsx` **should
+    now appear together in `structuralDuplicates`** as a raw candidate —
+    this is intentional over-reporting, the same philosophy already applied
+    to other coincidental structural matches, and relying on `SKILL.md`'s
+    `/audit` step 2 (explicitly calls out this exact class of case) plus
+    mandatory human confirmation to catch it rather than reducing script
+    recall. They also, correctly, share one genuinely duplicated string —
+    `"fetching users now"`, a leftover/copy-pasted `console.log` message —
+    which appears in `repeatedStrings` regardless of the structural-match
+    question; that entry is a real (if minor) duplicate on its own.
+
+*Note on fixture placement:* [`schema.generated.js`](../schema.generated.js)
+lives at the repo root (`example/schema.generated.js`, one level up from this
+file) rather than under `src/`, purely so the `.gitignore`'s `*.generated.js`
+rule has something to match at a predictable location — it isn't meant to
+represent realistic project structure.
+
+## Validating the scanner
+
+The deterministic first pass (used by `/audit` before semantic filtering):
+
+```bash
+node ../scripts/scan.js .
+```
+
+Expected output:
+- `structuralDuplicates`: **nine** groups — the two selects, the two
+  no-explicit-braces avatar components, the two curried HOCs, the two cart
+  pages, the two anonymous-default pages, the two single-param arrows, the
+  two TS generic arrows, the two comment-brace files
+  (`CommentBraceFile1.jsx`'s `SecondFunc1` matched with
+  `CommentBraceFile2.jsx`'s `SecondFunc2`), and — expected, not a bug —
+  `UrlDiffer1.jsx`/`UrlDiffer2.jsx` (see issue 18 above for why this pair is
+  intentionally still reported as a raw candidate).
+- `classAttributeValuesExcluded`: **seven** entries — `"avatar"` (x2 files),
+  `"border rounded px-2 py-1 text-sm"` (x3 files),
+  `"flex items-center wrapped-brace"` (`BracedClassName1.jsx` only), and
+  `"active"` (`IconButton.jsx` only) — each entry names its own file.
+- `repeatedStrings`: **twelve** entries — the error message, `"active"`
+  (from the two `StatusLabel*` files, *not* `IconButton.jsx`),
+  `"welcome to the page"`, `"flex items-center wrapped-brace"` (from the two
+  `BracedClassCopy*` files, *not* `BracedClassName1.jsx`), `"add to cart"`,
+  `"no items found in your cart"`, `"check-in is available now"`,
+  `"doubling value"` (from the two `SingleParamArrow*` files), the
+  embedded-HTML string from `buildEmail*.js`, `"identity called"` (from the
+  two `identity*.ts` files), `"rotulo secundario"` (from the two
+  comment-brace files), and `"fetching users now"` (from the two
+  `UrlDiffer*` files — a real, minor duplicate on its own, independent of
+  whether the two functions also match structurally).
+- Nothing in `repeatedStrings` mentions `${`, `5 && y`, a bare
+  `"Please confirm your account"` fragment, or `"this file is gitignored"`.
+- `ignorePatternsApplied` should be `[]` — no regex is doing the CSS-class
+  work anymore.
+- `scannedFiles` must NOT include `schema.generated.js` or
+  `src/sub/dropme.jsx`, but MUST include `src/sub/keepme.jsx`.
+
+## Single-file mode
+
+```bash
+node ../scripts/scan.js src/components/CountrySelect.jsx
+```
+
+Expected: `scanMode: "single-file"`, `scannedFiles: 1`, and both
+`structuralDuplicates` and `repeatedStrings` empty — not because detection
+failed, but because a lone file has no counterpart to be compared against.
+Before this was fixed, pointing the scanner at a file instead of a directory
+silently returned `scannedFiles: 0` (`fs.readdirSync` throwing on a
+non-directory, caught and swallowed by the old `walk()`).
+
+## Validating the full `/audit` flow
+
+Run `/audit` (or "audit this repo for duplication") with this directory as
+the project root. The expected agent behavior, per `SKILL.md`, is:
+
+1. Run the scanner, get the raw JSON above (CSS-class noise already excluded
+   by context detection, scoped per file; `repeatedStrings` computed at all
+   only because `hardcoded_text_extraction` is `true` here).
+2. Apply semantic judgment on the remainder: confirm all seven structural
+   groups are genuine duplicates (same purpose, same shape) and that all
+   repeated-text entries are genuine duplicates (same user-facing meaning).
+   `"active"` should be treated as a real duplicate between the two
+   `StatusLabel*` files specifically — not confused with the unrelated
+   `IconButton.jsx` usage, which never even reaches this stage.
+3. Present a plan covering each group (new shared component/util per
+   structural group, a shared messages/constants file for the repeated
+   text), and wait for explicit confirmation before applying anything.
+4. **Wait for explicit confirmation before touching any file.** This
+   directory's files should remain unchanged unless you explicitly approve
+   the plan — that's the behavior being validated.

@@ -1,0 +1,7 @@
+{
+  "duplication_detection": true,
+  "hardcoded_text_extraction": true,
+  "retroactive_audit_enabled": true,
+  "central_dir_convention": "src/shared",
+  "ignore_patterns": []
+}

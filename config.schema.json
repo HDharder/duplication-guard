@@ -1,0 +1,35 @@
+{
+  "$schema": "http://json-schema.org/draft-07/schema#",
+  "title": "duplication-guard config",
+  "description": "Per-project configuration for the duplication-guard Agent Skill. Generated into <project-root>/.duplication-guard/config.json on first run, seeded from config.default.json.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "duplication_detection": {
+      "type": "boolean",
+      "default": true,
+      "description": "Master switch for detecting and preventing duplication of UI components, utility functions, and config values. Covers both proactive (while writing) and retroactive (/audit) behavior."
+    },
+    "hardcoded_text_extraction": {
+      "type": "boolean",
+      "default": false,
+      "description": "Opt-in. When true, the same centralization logic also applies to hardcoded strings/literals (copy, labels, magic values), not just code structures. Off by default because it is more invasive and higher-noise."
+    },
+    "retroactive_audit_enabled": {
+      "type": "boolean",
+      "default": true,
+      "description": "Whether the /audit command (and its natural-language equivalents in other tools) is allowed to run at all in this project."
+    },
+    "central_dir_convention": {
+      "type": "string",
+      "default": "src/shared",
+      "description": "Directory (relative to project root) where new central/shared files should be created when no existing convention is found in the project. If the project already has an established shared/common directory, that convention takes precedence over this default."
+    },
+    "ignore_patterns": {
+      "type": "array",
+      "items": { "type": "string" },
+      "default": [],
+      "description": "Regex patterns (as strings, compiled with `new RegExp(pattern)`, no flags) tested against candidate hardcoded-text values before they are reported by scripts/scan.js, as a manual/secondary filter. Any value matching any pattern is dropped from the report entirely. Empty by default: the primary defense against CSS-class noise is now context-based, not shape-based — scripts/scan.js detects any value used as a className/class attribute anywhere in the project and excludes it automatically and unconditionally (see the scanner's classAttributeValuesExcluded output), independent of this setting. A shape-based regex alone cannot reliably distinguish a real utility-class string from ordinary prose that happens to contain a hyphenated word (\"check-in\", \"sign-up\", \"up-to-date\") — a stricter or looser regex just trades false positives for false negatives. Use ignore_patterns only for cases the context detector cannot see, e.g. class strings assembled dynamically via clsx()/classnames() calls, or used inside style={{...}} rather than className. Extend via /toggle ignore_patterns <regex> or by editing the array directly."
+    }
+  }
+}
