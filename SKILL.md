@@ -34,9 +34,9 @@ retroactive logic below entirely (still respond to `/status` and `/toggle`).
 ## Locating this skill's own files
 
 Several steps below reference files that belong to this skill itself
-(`scripts/scan.js`, `node_modules/ignore`, `config.default.json`,
-`config.schema.json`) — not files in the project you're auditing. Never run
-`node scripts/scan.js` as a
+(`scripts/scan.js`, `node_modules/ignore`, `node_modules/.bin/jscpd`,
+`config.default.json`, `config.schema.json`) — not files in the project
+you're auditing. Never run `node scripts/scan.js` as a
 bare relative path: it resolves against your current shell's working
 directory, which in a normal session is the project being audited, not this
 skill's own directory, and the command will fail with a "module not found"
@@ -90,12 +90,20 @@ order, and reuse it for every such reference below:
    also match an unrelated folder like `my-duplication-guard-fork-backup`,
    silently running a decoy/fork/old-backup copy instead of this skill.
 4. Use whichever candidate from steps 1-3 first resolves to a file that
-   actually exists. `node_modules/ignore`, `config.default.json`, and
-   `config.schema.json` all live alongside `scripts/scan.js` in that same
-   directory — once you've located one, you've located all four. This
-   applies even to steps that never touch `scripts/scan.js` at all, such as
-   `/toggle` and `/status` below, which only need `config.schema.json` —
-   still resolve this skill's directory the same way before reading it.
+   actually exists. `node_modules/ignore`, `node_modules/.bin/jscpd`,
+   `config.default.json`, and `config.schema.json` all live alongside
+   `scripts/scan.js` in that same directory — once you've located one,
+   you've located all five. This applies even to steps that never touch
+   `scripts/scan.js` at all, such as `/toggle` and `/status` below, which
+   only need `config.schema.json` — still resolve this skill's directory
+   the same way before reading it. You never need to locate
+   `node_modules/.bin/jscpd` yourself as a separate step: `scripts/scan.js`
+   resolves it internally (via its own on-disk location, not your shell's
+   cwd) the moment it runs, the same way it resolves `node_modules/ignore` —
+   this only matters if you're diagnosing why structural detection fell
+   back to the narrower built-in detector (check
+   `report.structuralDuplicatesEngine`; `"legacy-js"` means jscpd wasn't
+   found or failed to run).
 
 Do this resolution once per session and reuse the result; don't re-run the
 search for every reference to these files.
@@ -174,26 +182,39 @@ Steps:
 
 0. First, locate this skill's own directory using the procedure in
    "Locating this skill's own files" above. Then check whether
-   `scripts/scan.js`'s dependency is installed: look for `node_modules/ignore`
-   inside that directory (next to `scripts/scan.js`, not inside the user's
-   project). If it's missing, tell the user this skill needs the `ignore`
-   npm package to correctly apply `.gitignore` rules during the scan, and
-   ask whether you may run `npm install` in the skill's directory (not the
-   user's project) to install it. Wait for explicit confirmation before
-   running it. If the user declines, proceed anyway, but tell them
-   `.gitignore` filtering will not be applied this run — `scan.js` already
-   handles a missing dependency gracefully (it emits a warning to stderr and
-   scans without `.gitignore` filtering rather than failing), so declining
-   is safe, just less precise. Skip this step entirely on any run after the
-   dependency is confirmed present.
+   `scripts/scan.js`'s dependencies are installed: look for
+   `node_modules/ignore` and `node_modules/.bin/jscpd` inside that directory
+   (next to `scripts/scan.js`, not inside the user's project). If either is
+   missing, tell the user this skill needs the `ignore` and `jscpd` npm
+   packages — `ignore` to correctly apply `.gitignore` rules, `jscpd` as the
+   structural-duplicate detection engine itself — and ask whether you may
+   run `npm install` in the skill's directory (not the user's project) to
+   install them. Wait for explicit confirmation before running it. If the
+   user declines, proceed anyway, but tell them what degrades:
+   `.gitignore` filtering won't be applied if `ignore` is missing, and
+   structural detection will silently fall back to a narrower, JS/TS-only
+   built-in detector if `jscpd` is missing or fails to run (check
+   `report.structuralDuplicatesEngine` — `"legacy-js"` means the fallback
+   was used). `scan.js` already handles either missing dependency
+   gracefully (a warning to stderr, never a crash), so declining is safe,
+   just less precise. Skip this step entirely on any run after both
+   dependencies are confirmed present.
 
 1. Run `scripts/scan.js` — using the skill directory you located in step 0,
    e.g. `node <located-skill-dir>/scripts/scan.js <project-root>` — against
    the project root. This does a cheap, deterministic structural pass: it
-   always finds structurally
-   similar code blocks (via normalization + hashing). It also finds string
-   literals and JSX text repeated across files outside known config/i18n
-   files, but **only when `hardcoded_text_extraction` is `true`** — the
+   always finds structurally similar code blocks, using `jscpd` (a
+   dedicated copy/paste-detection engine, run as a subprocess) as the
+   primary detection engine, automatically falling back to a narrower
+   built-in JS/TS-only detector if `jscpd` is unavailable or fails —
+   `report.structuralDuplicatesEngine` tells you which one actually ran
+   ("jscpd" or "legacy-js"); you don't need to do anything differently
+   either way, the report shape is identical, but mention which engine ran
+   if the user asks why a specific pattern was or wasn't caught. It also
+   finds string literals and JSX text repeated across files outside known
+   config/i18n files (this part is unrelated to `jscpd`, entirely this
+   script's own logic), but **only when `hardcoded_text_extraction` is
+   `true`** — the
    script itself reads that flag from the project's
    `.duplication-guard/config.json` and skips the string/JSX-text extraction
    entirely when it's `false`, returning an empty `repeatedStrings` list.

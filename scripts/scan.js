@@ -4,28 +4,38 @@
  *
  * Read-only, deterministic first pass used by /audit. It does NOT decide
  * what is "really" duplicated — it just narrows the search space by finding:
- *   1. Structurally similar code blocks (function/component-level, via a
- *      normalized-source hash + a lightweight similarity bucket).
+ *   1. Structurally similar code blocks. As of v2.0.0 this is done by
+ *      shelling out to jscpd (github.com/kucherenko/jscpd), a dedicated
+ *      copy/paste-detection engine, restricted to the language formats this
+ *      script also extracts hardcoded text for (JSCPD_FORMATS below). If
+ *      jscpd is missing, corrupted, or its subprocess fails for any reason,
+ *      this falls back automatically to a narrower, in-house JS/TS-only
+ *      detector (findStructuralDuplicatesLegacy) rather than reporting no
+ *      structural duplicates at all — see structuralDuplicatesEngine in the
+ *      report to tell which one actually ran for a given invocation.
  *   2. String literals (quoted) repeated across multiple files outside of
  *      known config/i18n locations, plus JSX text children on files that can
  *      plausibly contain real JSX (.jsx/.tsx/.vue/.svelte only — see
  *      JSX_TEXT_EXTENSIONS) — computed only when the project's
  *      `hardcoded_text_extraction` config flag is `true` (see
  *      loadConfig/report.hardcodedTextExtractionEnabled); otherwise this
- *      step is skipped entirely and repeatedStrings is [].
+ *      step is skipped entirely and repeatedStrings is []. This part is
+ *      unchanged by the v2.0.0 jscpd migration — jscpd has no equivalent
+ *      capability, so it remains entirely this script's own logic.
  *
  * Output: a single JSON report on stdout. The calling agent applies semantic
  * judgment on top of this to filter false positives before proposing
  * anything to the user.
  *
  * Known limitations (see README.md "Known limitations" for detail):
- *   - Structural block detection only understands JS/TS-family declaration
- *     syntax (`function`, `const x = (...) => ...` including TS generics and
- *     bare single-param arrows, `class`, anonymous
- *     `export default (...) => {}`). It does not support indentation-based
- *     languages (Python, Ruby) — those extensions are intentionally excluded
- *     from CODE_EXTENSIONS below rather than silently producing wrong
- *     results.
+ *   - Structural detection (either engine) is scoped to
+ *     javascript/jsx/typescript/tsx/vue/svelte — not jscpd's full
+ *     multi-language catalog — to stay consistent with the language scope
+ *     of hardcoded-text extraction below. The "legacy-js" fallback engine
+ *     is further limited to specific declaration syntax (`function`,
+ *     `const x = (...) => ...` including TS generics and bare
+ *     single-param arrows, `class`, anonymous `export default (...) => {}`)
+ *     and does not support indentation-based languages (Python, Ruby).
  *   - Repeated-string detection only counts a value as "repeated" if it
  *     appears in 2+ different files. Repetition of the same literal within a
  *     single file is out of scope by design (see README.md).
@@ -44,6 +54,8 @@
 
 const fs = require('fs');
 const path = require('path');
+const os = require('os');
+const { spawnSync } = require('child_process');
 
 // `ignore` implements real .gitignore semantics (globs, negation via `!`,
 // anchoring, etc.) — hand-rolling that is a well-known trap (see git history
@@ -616,7 +628,18 @@ function extractBlocks(source) {
   return blocks;
 }
 
-function findStructuralDuplicates(files) {
+// Legacy in-house structural detector (regex/hash-based, JS/TS-family only).
+// As of v2.0.0 this is no longer the primary engine — jscpd is (see
+// findStructuralDuplicatesViaJscpd below) — but it's kept, unmodified, as the
+// fallback when jscpd is missing/corrupted/fails to run. Falling back to a
+// narrower-but-working detector was a deliberate choice over reporting
+// structuralDuplicates: [] with just a warning: a silent capability loss
+// (nothing detected, no obvious sign anything is wrong beyond a stderr line)
+// is worse than falling back to a detector that's been exercised against 17
+// rounds of adversarial test fixtures and is known to work for the language
+// family it covers. See README.md "Known limitations" for what this fallback
+// does and doesn't catch relative to jscpd.
+function findStructuralDuplicatesLegacy(files) {
   const buckets = new Map(); // hash -> [{relPath, startLine, endLine, lineCount}]
 
   for (const file of files) {
@@ -654,6 +677,191 @@ function findStructuralDuplicates(files) {
 
   duplicateGroups.sort((a, b) => b.occurrences.length - a.occurrences.length);
   return duplicateGroups;
+}
+
+// --- jscpd-backed structural detection (primary engine as of v2.0.0) ----
+
+// jscpd is bundled the same way `ignore` is: installed once into this
+// skill's own node_modules (see README.md "Install"), resolved here via
+// __dirname (this file's own real location on disk), which is correct
+// regardless of the caller's cwd or which of the two install methods
+// (manual copy vs. plugin) is in play — see SKILL.md "Locating this skill's
+// own files" for why that distinction matters for the *invocation* of
+// scan.js itself; once scan.js is actually running, everything it resolves
+// via __dirname is automatically correct.
+function locateJscpdBinary() {
+  const binPath = path.join(__dirname, '..', 'node_modules', '.bin', 'jscpd');
+  try {
+    if (fs.existsSync(binPath) && fs.statSync(binPath).isFile()) {
+      return binPath;
+    }
+  } catch (e) {
+    // fall through to null
+  }
+  return null;
+}
+
+// jscpd has no line-count-only mode — it always also requires a minimum
+// *token* count (default 50) before considering a block a clone. Our own
+// config only ever had a line-count concept (MIN_BLOCK_LINES), so there is
+// no config value to translate this from. Empirically (see README.md "Known
+// limitations"): every real structural-duplicate fixture built across 17
+// rounds of testing this project falls in the 27-52 token range for a
+// 5-9 line block, and jscpd's default 50-token floor silently drops most of
+// them. 5 was chosen as the lowest value that recovers the most real pairs
+// with the least coincidental cross-file noise — no single value recovers
+// 100% of known pairs with 0% noise, because jscpd's clone matching is
+// greedy over token ranges shared across the whole scanned set: a
+// coincidental low-token match elsewhere in the codebase can "claim" a
+// token range that would otherwise also match a genuine pair, and which
+// candidate wins is not simply monotonic in the threshold. This is real,
+// observed jscpd behavior, not a translation bug on our end — see
+// README.md for the specific case (CartPage/MiniCartPage) this costs us.
+const JSCPD_MIN_TOKENS = 5;
+
+// Formats scoped to the same JS/TS-family language set the rest of this
+// script already understands for hardcoded-text extraction
+// (STRING_LITERAL_EXTENSIONS/JSX_TEXT_EXTENSIONS) — not jscpd's full
+// 223+-language catalog. This keeps the report internally consistent (no
+// point flagging a structural duplicate in a language where repeatedStrings
+// never runs) and avoids jscpd treating this project's own Markdown docs as
+// scannable source, which produced pure noise in testing (README.md code
+// fences "duplicating" each other). Widening this is a reasonable future
+// enhancement now that jscpd does the heavy lifting, but out of scope here.
+const JSCPD_FORMATS = 'javascript,jsx,typescript,tsx,vue,svelte';
+
+function buildJscpdIgnoreGlobs() {
+  return Array.from(IGNORED_DIR_NAMES)
+    .map((name) => `**/${name}/**`)
+    .join(',');
+}
+
+// Runs jscpd as a subprocess against `root`, returning the parsed
+// jscpd-report.json contents, or null on ANY failure (binary not
+// executable, subprocess crash/timeout, missing/unparseable report file).
+// Every failure mode returns null uniformly rather than throwing, so the
+// caller's fallback-to-legacy-detector path is the only place that needs to
+// reason about "did jscpd actually work".
+function runJscpd(root, jscpdPath) {
+  let outDir;
+  try {
+    outDir = fs.mkdtempSync(path.join(os.tmpdir(), 'duplication-guard-jscpd-'));
+  } catch (e) {
+    return null;
+  }
+
+  try {
+    const args = [
+      root,
+      '--min-lines', String(MIN_BLOCK_LINES),
+      '--min-tokens', String(JSCPD_MIN_TOKENS),
+      '--format', JSCPD_FORMATS,
+      '--ignore', buildJscpdIgnoreGlobs(),
+      '--reporters', 'json',
+      '--output', outDir,
+      '--silent',
+    ];
+    // No --exit-code flag: jscpd only exits non-zero on duplicates found if
+    // that flag is explicitly passed, so a clean exit 0 here means "the
+    // subprocess ran successfully", not "no duplicates were found".
+    const result = spawnSync(jscpdPath, args, { encoding: 'utf8', timeout: 60000 });
+    if (result.error || result.status !== 0) {
+      return null;
+    }
+
+    const reportPath = path.join(outDir, 'jscpd-report.json');
+    if (!fs.existsSync(reportPath)) return null;
+
+    const parsed = JSON.parse(fs.readFileSync(reportPath, 'utf8'));
+    if (!parsed || !Array.isArray(parsed.duplicates)) return null;
+    return parsed;
+  } catch (e) {
+    return null;
+  } finally {
+    try {
+      fs.rmSync(outDir, { recursive: true, force: true });
+    } catch (e) {
+      // best-effort cleanup; a leftover temp dir is not worth failing over
+    }
+  }
+}
+
+// Reformats jscpd's pairwise clone list into this script's existing
+// structuralDuplicates shape ({ structuralHash, occurrences: [...] }), so
+// every existing consumer (SKILL.md, the example/ regression fixtures) sees
+// the same field names as before. jscpd reports each clone as exactly one
+// firstFile/secondFile pair rather than N-way hash buckets like the legacy
+// detector did, so each pair becomes its own group here (occurrences always
+// length 2) — `structuralHash` is synthesized from the pair's own
+// file+line+format signature purely to give each group a stable-looking
+// identifier, not a real content hash. `language` is new (jscpd tells us
+// the format; the legacy engine never could, being JS/TS-only) and is
+// additive — no existing field is removed or renamed.
+function reformatJscpdDuplicates(jscpdReport) {
+  const groups = [];
+  for (const clone of jscpdReport.duplicates) {
+    const first = clone.firstFile;
+    const second = clone.secondFile;
+    if (!first || !second) continue;
+    const signature = `${clone.format}|${first.name}:${first.start}-${first.end}|${second.name}:${second.start}-${second.end}`;
+    groups.push({
+      structuralHash: simpleHash(signature),
+      language: clone.format,
+      occurrences: [
+        { file: first.name, startLine: first.start, endLine: first.end, lineCount: first.end - first.start + 1 },
+        { file: second.name, startLine: second.start, endLine: second.end, lineCount: second.end - second.start + 1 },
+      ],
+    });
+  }
+  groups.sort((a, b) => b.occurrences.length - a.occurrences.length);
+  return groups;
+}
+
+function warnJscpdUnavailable(reason) {
+  console.error(
+    'Warning: jscpd (the structural-duplicate detection engine) ' + reason +
+      '. Falling back to the built-in JS/TS-only structural detector for ' +
+      'this run rather than reporting no structural duplicates at all. See ' +
+      'README.md "Known limitations" for what the fallback does and does ' +
+      'not catch relative to jscpd. To fix: run `npm install` in ' +
+      'whichever directory this scan.js file is actually in — that\'s ' +
+      'this skill\'s own directory (see "Locating this skill\'s own ' +
+      'files" in SKILL.md), not the project being scanned.'
+  );
+}
+
+// Tries jscpd first; returns null (never throws) if it's unavailable or
+// fails for any reason, so the caller can fall back to the legacy detector.
+function findStructuralDuplicatesViaJscpd(root) {
+  const jscpdPath = locateJscpdBinary();
+  if (!jscpdPath) {
+    warnJscpdUnavailable('was not found');
+    return null;
+  }
+
+  const report = runJscpd(root, jscpdPath);
+  if (!report) {
+    warnJscpdUnavailable('failed to run or produced no usable report');
+    return null;
+  }
+
+  try {
+    return reformatJscpdDuplicates(report);
+  } catch (e) {
+    warnJscpdUnavailable('produced a report in an unexpected format');
+    return null;
+  }
+}
+
+// Single entry point used by main(): tries jscpd, falls back to the legacy
+// detector on any failure. Returns { duplicates, engine } so the report can
+// state which engine actually produced the result for this run.
+function findStructuralDuplicates(root, files) {
+  const jscpdResult = findStructuralDuplicatesViaJscpd(root);
+  if (jscpdResult !== null) {
+    return { duplicates: jscpdResult, engine: 'jscpd' };
+  }
+  return { duplicates: findStructuralDuplicatesLegacy(files), engine: 'legacy-js' };
 }
 
 // --- Repeated strings (quoted literals + JSX text children) -------------
@@ -884,7 +1092,8 @@ function main() {
     ? [{ fullPath: ROOT, relPath: path.basename(ROOT) }]
     : walk(ROOT, loadIgnoreFilter(ROOT), ROOT);
 
-  const structuralDuplicates = findStructuralDuplicates(files);
+  const { duplicates: structuralDuplicates, engine: structuralDuplicatesEngine } =
+    findStructuralDuplicates(ROOT, files);
   const classAttributeValuesByFile = hardcodedTextExtractionEnabled
     ? collectClassAttributeOccurrences(files)
     : new Map();
@@ -910,15 +1119,17 @@ function main() {
     ignorePatternsApplied,
     classAttributeValuesExcluded,
     structuralDuplicates,
+    structuralDuplicatesEngine,
     repeatedStrings,
     notes: [
       'This is a raw structural/textual triage, not a semantic judgment.',
       'The calling agent must filter false positives before proposing anything to the user.',
+      'structuralDuplicates is produced by jscpd (structuralDuplicatesEngine: "jscpd") when available, with automatic fallback to a narrower built-in JS/TS-only detector ("legacy-js") if jscpd is missing, corrupted, or fails to run — check structuralDuplicatesEngine if the specific detection behavior for a given run matters (see README.md "Known limitations" for what differs between the two).',
       'repeatedStrings is only computed when hardcoded_text_extraction is enabled — see report.hardcodedTextExtractionEnabled. When disabled, repeatedStrings is always [] and no string/JSX-text extraction runs at all.',
       'repeatedStrings.sources distinguishes quoted literals ("string-literal") from JSX text children ("jsx-text"); JSX-text extraction only runs on .jsx/.tsx/.vue/.svelte files.',
       'CSS-class exclusion is context-based and scoped PER OCCURRENCE (value + file), not global: a value is excluded from repeatedStrings only for the specific file where it was seen as a className/class attribute (listed under classAttributeValuesExcluded, each entry naming its file). The same value found in a different, unrelated file where it was not used as a class attribute still counts as a normal hardcoded-text candidate there. ignore_patterns is a secondary/manual filter for cases context detection cannot see (e.g. classes built dynamically via clsx()/classnames(), or used in style={{...}}).',
       'repeatedStrings only counts repetition ACROSS files, by design; repetition within a single file is not reported (see README.md "Known limitations").',
-      'Structural duplicate detection only supports JS/TS-family declaration syntax (function / const-arrow / class), including TS generic arrow functions, single-bare-param arrows, and anonymous `export default (...) => {}`; other languages are not scanned for structural blocks.',
+      'Structural detection is scoped to javascript/jsx/typescript/tsx/vue/svelte in both engines (JSCPD_FORMATS in scripts/scan.js) — jscpd itself supports far more languages, but this project only extracts hardcoded text for this same language set, so widening structural detection alone would produce structuralDuplicates entries with no corresponding repeatedStrings coverage. The "legacy-js" fallback engine (used only when jscpd is unavailable) is further limited to specific declaration syntax (function / const-arrow / class, including TS generics, single-bare-param arrows, and anonymous `export default (...) => {}`) — see structuralDuplicatesEngine.',
       'Only the target directory\'s own .gitignore (if any) is honored; nested .gitignore files in subdirectories are not discovered or merged (see README.md "Known limitations").',
       ...(isSingleFile
         ? ['scanMode is "single-file": only this one file was scanned, so structuralDuplicates/repeatedStrings will never show a match here on their own — duplication is inherently a cross-file/cross-location concept, so a lone file has nothing to be compared against.']

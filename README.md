@@ -29,9 +29,11 @@ exists in a project, with control toggles for how aggressive it should be.
   instead of applying the change directly.
 - **Retroactively**, via `/audit`: runs a deterministic structural scan
   (`scripts/scan.js`) over the whole project to find likely-duplicate code
-  blocks and repeated string literals, filters that raw list with semantic
-  judgment, and presents a plan — always asking for confirmation before
-  touching anything, since audited code is pre-existing and potentially in
+  blocks (via [jscpd](https://github.com/kucherenko/jscpd), as of v2.0.0 —
+  see "Architecture" below) and repeated string literals (this project's own
+  logic, unrelated to jscpd), filters that raw list with semantic judgment,
+  and presents a plan — always asking for confirmation before touching
+  anything, since audited code is pre-existing and potentially in
   production.
 - **Configurable** via `/toggle` and inspectable via `/status`.
 
@@ -64,25 +66,71 @@ to one repo rather than available globally). The `/audit`, `/toggle`, and
 path.
 
 The `npm install` step is a **one-time step for the skill itself**, not
-something you repeat per project. `scripts/scan.js` depends on the
-[`ignore`](https://www.npmjs.com/package/ignore) package to correctly
-interpret real `.gitignore` syntax (globs like `*.generated.js`, negation
-like `!keepme.jsx`, anchoring, etc.) — reimplementing that by hand turned out
-to be a real bug source (an earlier version only matched literal path
-prefixes and silently failed on any wildcard or negation pattern, which
-describes most real-world `.gitignore` files). Because `scan.js` already
-resolves its own `config.default.json` via `__dirname` relative to the
-skill's own directory, its `node_modules` also lives there — installed once
-when you set up or update the skill, used against however many target
-projects you point `/audit` at afterward. If you update the skill (e.g. `git
-pull` a newer version into the skill directory), re-run `npm install` there
-in case dependencies changed.
+something you repeat per project. `scripts/scan.js` depends on two npm
+packages:
+- [`ignore`](https://www.npmjs.com/package/ignore), to correctly interpret
+  real `.gitignore` syntax (globs like `*.generated.js`, negation like
+  `!keepme.jsx`, anchoring, etc.) — reimplementing that by hand turned out
+  to be a real bug source (an earlier version only matched literal path
+  prefixes and silently failed on any wildcard or negation pattern, which
+  describes most real-world `.gitignore` files).
+- [`jscpd`](https://www.npmjs.com/package/jscpd) (as of v2.0.0), the
+  structural-duplicate-detection engine itself, run as a subprocess — see
+  "Architecture" below.
 
-You don't have to remember this yourself: `/audit` also checks for the
-dependency and offers to run `npm install` in the skill's own directory
-automatically (with your explicit confirmation first) if it's missing — see
-`SKILL.md`. Running it manually here is just an alternative for anyone who'd
-rather set it up ahead of time.
+Because `scan.js` already resolves its own `config.default.json` via
+`__dirname` relative to the skill's own directory, its `node_modules` also
+lives there — installed once when you set up or update the skill, used
+against however many target projects you point `/audit` at afterward. If
+you update the skill (e.g. `git pull` a newer version into the skill
+directory), re-run `npm install` there in case dependencies changed.
+
+You don't have to remember this yourself: `/audit` also checks for both
+dependencies and offers to run `npm install` in the skill's own directory
+automatically (with your explicit confirmation first) if either is missing —
+see `SKILL.md`. Running it manually here is just an alternative for anyone
+who'd rather set it up ahead of time.
+
+## Architecture
+
+As of v2.0.0, structural duplicate detection is delegated to
+[jscpd](https://github.com/kucherenko/jscpd) — a dedicated, actively
+maintained copy/paste-detection engine — rather than this project's own
+regex/hash-based detector. `scripts/scan.js` shells out to jscpd
+(`node_modules/.bin/jscpd`) as a subprocess against the audited project
+root, requesting the `json` reporter into a temp directory, with jscpd's own
+defaults overridden to match this project's config:
+- `--min-lines` is set from `MIN_BLOCK_LINES` (the same config concept the
+  old detector used).
+- `--min-tokens` is set to a fixed `5` — see "Known limitations" below for
+  why, since jscpd has no line-only mode and this required empirical tuning
+  rather than a clean 1:1 config translation.
+- `--format` is restricted to `javascript,jsx,typescript,tsx,vue,svelte` —
+  the same language family this project already extracts hardcoded text
+  for, not jscpd's full 223+-language catalog (see "Known limitations").
+- `--ignore` is built from the same directory-name exclusion list
+  (`node_modules`, `.git`, `dist`, `build`, etc.) the rest of `scan.js`
+  already used; jscpd's own default `.gitignore` respect is left enabled
+  rather than disabled, consistent with the `ignore`-package-based
+  `.gitignore` handling used for the rest of the scan.
+
+jscpd's pairwise clone output is reformatted into this project's existing
+`structuralDuplicates` shape (`{ structuralHash, occurrences: [...] }`, plus
+a new additive `language` field) so every existing consumer — `SKILL.md`,
+the `example/` regression fixtures — sees the same field names as before.
+`repeatedStrings`, `classAttributeValuesExcluded`, and every other part of
+the report are entirely unaffected: jscpd has no equivalent capability for
+hardcoded-text extraction, so that logic remains this project's own,
+unchanged by the migration.
+
+If jscpd is missing, corrupted, or its subprocess fails for any reason
+(timeout, crash, unparseable output), `scan.js` automatically falls back to
+the pre-v2.0.0 in-house JS/TS-only detector rather than reporting no
+structural duplicates at all — a silent capability loss seemed worse than a
+narrower-but-working fallback that had already been exercised through 17
+rounds of adversarial testing. `report.structuralDuplicatesEngine` states
+which engine ("jscpd" or "legacy-js") actually produced a given run's
+`structuralDuplicates`.
 
 **Cursor / Codex / other tools:** see `adapters/cursor.md` or
 `adapters/codex.md` respectively — these tools don't discover `SKILL.md`
@@ -203,20 +251,106 @@ Check current state:
 These are intentional scope decisions, not bugs — documented here so they
 aren't re-reported as regressions:
 
-- **Structural duplicate detection only understands JS/TS-family declaration
-  syntax**: `function ...`, `const x = (...) => ...` (including a TS generic
-  parameter list like `const identity = <T,>(value: T): T => {...}`, and a
-  bare single parameter with no parens, `const double = x => {...}`),
-  `class ...`, and anonymous `export default (...) => {...}` (no
-  `const`/name at all — common for single-component page files). It
-  correctly handles destructured-parameter arrow components (e.g.
+- **Structural detection is scoped to
+  javascript/jsx/typescript/tsx/vue/svelte in both engines** — not jscpd's
+  full multi-language catalog — to stay consistent with the language scope
+  of hardcoded-text extraction (`repeatedStrings`/`classAttributeValuesExcluded`),
+  which remains JS/TS-family only. Widening structural detection alone would
+  produce `structuralDuplicates` entries in languages this project has no
+  corresponding text-extraction coverage for. This is a deliberate scope
+  boundary for v2.0.0, not a jscpd limitation — jscpd itself supports far
+  more languages, and widening this later (with matching text-extraction
+  support) is a reasonable future enhancement.
+- **The "legacy-js" fallback engine** (used only when jscpd is
+  missing/corrupted/fails — check `report.structuralDuplicatesEngine`) is
+  further limited to specific JS/TS-family declaration syntax: `function
+  ...`, `const x = (...) => ...` (including a TS generic parameter list like
+  `const identity = <T,>(value: T): T => {...}`, and a bare single
+  parameter with no parens, `const double = x => {...}`), `class ...`, and
+  anonymous `export default (...) => {...}` (no `const`/name at all —
+  common for single-component page files). It correctly handles
+  destructured-parameter arrow components (e.g.
   `const Foo = ({ a, b }) => (...)`), block bodies, and parenthesized-JSX
   arrow bodies. It does **not** understand indentation-based languages —
-  `.py` and `.rb` files are deliberately excluded from
-  `CODE_EXTENSIONS` in `scripts/scan.js` rather than silently producing wrong
-  block boundaries. Adding real support would mean implementing a separate,
-  indentation-aware block extractor for those languages; until that exists,
-  the extension list should not claim support it doesn't have.
+  `.py` and `.rb` files are deliberately excluded from `CODE_EXTENSIONS` in
+  `scripts/scan.js` rather than silently producing wrong block boundaries.
+  **jscpd (the primary engine) does not have this limitation** — it
+  correctly detects duplicates in TypeScript decorator-annotated classes and
+  Vue single-file components, neither of which the legacy engine was ever
+  built to handle; see the v1→v2 baseline diff below for confirmed test
+  results.
+- **v1.0.0 → v2.0.0 baseline change.** The final v2.0.0 `example/` numbers
+  are `scannedFiles: 44`, `structuralDuplicates: 12` array entries,
+  `classAttributeValuesExcluded: 9`, `repeatedStrings: 13`
+  (`hardcoded_text_extraction: true`), up from v1.0.0's `40` / `9` / `7` /
+  `12`. Two different things are bundled in that delta and shouldn't be
+  conflated:
+  1. **Two new fixture pairs were deliberately added** as permanent
+     regression tests for jscpd-specific capability confirmed by direct
+     testing — a TypeScript decorator-annotated class pair
+     (`src/services/ServiceA.ts`/`ServiceB.ts`) and a Vue single-file
+     component pair (`src/vue/Widget1.vue`/`Widget2.vue`). These account for
+     +4 `scannedFiles`, +2 `structuralDuplicates` entries, +2
+     `classAttributeValuesExcluded` (the shared Vue `class="widget"`), and
+     +1 `repeatedStrings` (the shared `console.log('added', ...)` string in
+     the two services) — all incidental to having added new files with
+     class attributes and repeated strings, not because jscpd changed how
+     `classAttributeValuesExcluded`/`repeatedStrings` are computed (it has
+     no equivalent capability to either; that logic is untouched by the
+     migration).
+  2. **The pre-existing fixture set's own structural count changed from 9 to
+     10 array entries purely because of the engine swap** — this is the
+     part that actually reflects jscpd vs. the legacy detector, and every
+     difference in it was individually investigated, not just accepted:
+  - **Gained**: a coincidental cross-file match between
+    `CommentBraceFile1.jsx` and `CartPage.jsx` (jscpd's tokenizer finds a
+    short JSX-returning tail shared between two otherwise-unrelated
+    components) — this is ordinary "over-report, let semantic judgment
+    filter it" noise, the same category the legacy engine also always
+    produced for coincidental matches, not a new class of problem.
+  - **Lost**: `CartPage.jsx`/`MiniCartPage.jsx`, a **genuine** duplicate
+    pair present in the v1.0.0 baseline, is no longer reported at the
+    `--min-tokens 5` value this project uses. Root cause, confirmed by
+    direct testing rather than assumed: jscpd's clone matching is greedy
+    over token ranges shared across the *entire* scanned set, not purely
+    pairwise — the coincidental `CommentBraceFile1`↔`CartPage` match above
+    "claims" `CartPage.jsx`'s relevant token range first, which prevents
+    the genuine `CartPage`↔`MiniCartPage` match from also being reported at
+    the same threshold. This was reproduced directly: no single
+    `--min-tokens` value from 1 through 20 recovers every known-good pair
+    with zero coincidental noise simultaneously — which pair goes missing
+    shifts non-monotonically as the threshold changes, because it depends
+    on jscpd's internal token-range-consumption order, not just the
+    threshold value. `5` was chosen as the value that recovers the most
+    genuine pairs with the least noise across everything tested, not
+    because it's provably optimal. **This is the one confirmed regression
+    from the v2.0.0 migration** — a real duplicate that v1.0.0 caught and
+    v2.0.0, at this config, does not. If this specific pattern matters for
+    your project, treat `/audit`'s output as a starting point, not
+    exhaustive — this was already true before v2.0.0 (detection here has
+    always been heuristic, not a linter), but the *specific* gap changed
+    shape with the engine.
+  - **Format quirk, not a count change**: for Vue single-file components,
+    jscpd names occurrences like `Widget1.vue:javascript` (appending the
+    matched block type) rather than a bare file path — confirmed by direct
+    testing against a synthetic Vue fixture pair, which jscpd correctly
+    flagged as a structural duplicate (a genuine new capability; the legacy
+    engine never understood `.vue` files at all despite `.vue` being listed
+    in its extension set). Consumers that cross-reference
+    `structuralDuplicates[].occurrences[].file` against `scannedFiles` or
+    `repeatedStrings` paths for non-Vue files are unaffected; a Vue-aware
+    consumer should be prepared for this suffixed form.
+  - **`--min-lines` applies to the actually-matched region, not total file
+    length.** Confirmed directly while writing this feature: two 5-line
+    files that differ only in an identifier on the first line (e.g. the
+    function name) can match on just lines 2-5 (4 lines), falling below
+    `--min-lines 5` and reporting no duplicate at all — even though each
+    file individually has 5 lines. This isn't a bug; it's how a real
+    diff/token-matching engine behaves, unlike the legacy detector's
+    whole-block line counting. If you're writing a minimal test fixture to
+    exercise this, give the differing line(s) enough surrounding identical
+    content that the matched region alone clears the threshold — see
+    `example/src/api/UrlDiffer1.jsx` for a real fixture sized this way.
 - **Repeated-string detection only counts repetition across different
   files.** A string hardcoded three times within the *same* file is not
   reported by `scripts/scan.js` (`findRepeatedStrings` counts distinct files

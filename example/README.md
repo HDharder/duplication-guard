@@ -176,6 +176,22 @@ are in scope.
     `"fetching users now"`, a leftover/copy-pasted `console.log` message —
     which appears in `repeatedStrings` regardless of the structural-match
     question; that entry is a real (if minor) duplicate on its own.
+19. **jscpd (v2.0.0+ engine) correctly detects duplicates the legacy JS/TS
+    engine never could — TypeScript decorators**:
+    [`src/services/ServiceA.ts`](src/services/ServiceA.ts) and
+    [`src/services/ServiceB.ts`](src/services/ServiceB.ts) are
+    `@Injectable`-decorated Angular-style service classes with identical
+    bodies. This is a genuine new capability confirmed by direct testing,
+    not an assumption — kept as a permanent regression fixture.
+20. **jscpd correctly detects duplicates across Vue single-file components**:
+    [`src/vue/Widget1.vue`](src/vue/Widget1.vue) and
+    [`src/vue/Widget2.vue`](src/vue/Widget2.vue) are identical Vue SFCs
+    (template + script). Note the occurrence naming quirk this produces:
+    `structuralDuplicates` reports the file as `Widget1.vue:javascript` (a
+    block-type suffix), not a bare file path — see root README's "Known
+    limitations" for why. `"widget"` (the shared `class="widget"` value)
+    also correctly shows up in `classAttributeValuesExcluded`, scoped to
+    each `.vue` file individually, same as any other file type.
 
 *Note on fixture placement:* [`schema.generated.js`](../schema.generated.js)
 lives at the repo root (`example/schema.generated.js`, one level up from this
@@ -191,30 +207,53 @@ The deterministic first pass (used by `/audit` before semantic filtering):
 node ../scripts/scan.js .
 ```
 
-Expected output:
-- `structuralDuplicates`: **nine** groups — the two selects, the two
-  no-explicit-braces avatar components, the two curried HOCs, the two cart
-  pages, the two anonymous-default pages, the two single-param arrows, the
+Expected output (v2.0.0+, `structuralDuplicatesEngine: "jscpd"` — see root
+README's "Known limitations" for the full v1→v2 baseline diff and why it
+changed):
+- `scannedFiles`: **44**.
+- `structuralDuplicates`: **12 array entries, 11 distinct file pairs**
+  (`CountrySelect.jsx`/`LanguageSelect.jsx` appears as two separate entries
+  — one per matched code fragment — rather than merged into one group the
+  way the old hash-bucketed engine did; every consumer should treat each
+  array entry as its own group regardless of file-pair overlap): the two
+  selects, the two no-explicit-braces avatar components, the two curried
+  HOCs, the two anonymous-default pages, the two single-param arrows, the
   two TS generic arrows, the two comment-brace files
   (`CommentBraceFile1.jsx`'s `SecondFunc1` matched with
-  `CommentBraceFile2.jsx`'s `SecondFunc2`), and — expected, not a bug —
-  `UrlDiffer1.jsx`/`UrlDiffer2.jsx` (see issue 18 above for why this pair is
-  intentionally still reported as a raw candidate).
-- `classAttributeValuesExcluded`: **seven** entries — `"avatar"` (x2 files),
+  `CommentBraceFile2.jsx`'s `SecondFunc2`), `UrlDiffer1.jsx`/`UrlDiffer2.jsx`
+  (expected, not a bug — see issue 18 above), the two `@Injectable`
+  services (issue 19), the two Vue widgets — reported as
+  `Widget1.vue:javascript` / `Widget2.vue:javascript`, not bare file paths
+  (issue 20) — **and** a coincidental cross-file match between
+  `CommentBraceFile1.jsx` and `CartPage.jsx` that jscpd's tokenizer finds
+  but the old engine didn't (both have a short JSX-returning tail with
+  similar token shape) — this is exactly the kind of "over-report, let the
+  agent's semantic judgment filter it" noise `/audit` step 2 already
+  expects, not a new class of problem. **`CartPage.jsx`/`MiniCartPage.jsx`
+  itself is NOT in this list** even though it's a genuine duplicate and was
+  in the pre-jscpd baseline — jscpd's greedy token-range matching lets the
+  coincidental `CommentBraceFile1`↔`CartPage` match "claim" the token range
+  that would otherwise also match `MiniCartPage.jsx`, so the real pair goes
+  unreported at this `--min-tokens` value. This is real, observed jscpd
+  behavior (not a config mistake — see root README for detail), and is the
+  one known regression from the engine migration.
+- `classAttributeValuesExcluded`: **nine** entries — `"avatar"` (x2 files),
   `"border rounded px-2 py-1 text-sm"` (x3 files),
-  `"flex items-center wrapped-brace"` (`BracedClassName1.jsx` only), and
-  `"active"` (`IconButton.jsx` only) — each entry names its own file.
-- `repeatedStrings`: **twelve** entries — the error message, `"active"`
-  (from the two `StatusLabel*` files, *not* `IconButton.jsx`),
+  `"flex items-center wrapped-brace"` (`BracedClassName1.jsx` only),
+  `"active"` (`IconButton.jsx` only), and `"widget"` (x2 files,
+  `Widget1.vue`/`Widget2.vue`) — each entry names its own file.
+- `repeatedStrings`: **13** entries — the error message, `"active"` (from
+  the two `StatusLabel*` files, *not* `IconButton.jsx`),
   `"welcome to the page"`, `"flex items-center wrapped-brace"` (from the two
   `BracedClassCopy*` files, *not* `BracedClassName1.jsx`), `"add to cart"`,
   `"no items found in your cart"`, `"check-in is available now"`,
   `"doubling value"` (from the two `SingleParamArrow*` files), the
   embedded-HTML string from `buildEmail*.js`, `"identity called"` (from the
   two `identity*.ts` files), `"rotulo secundario"` (from the two
-  comment-brace files), and `"fetching users now"` (from the two
-  `UrlDiffer*` files — a real, minor duplicate on its own, independent of
-  whether the two functions also match structurally).
+  comment-brace files), `"fetching users now"` (from the two `UrlDiffer*`
+  files — a real, minor duplicate on its own, independent of whether the
+  two functions also match structurally), and `"added"` (the shared
+  `console.log('added', item)` string in `ServiceA.ts`/`ServiceB.ts`).
 - Nothing in `repeatedStrings` mentions `${`, `5 && y`, a bare
   `"Please confirm your account"` fragment, or `"this file is gitignored"`.
 - `ignorePatternsApplied` should be `[]` — no regex is doing the CSS-class

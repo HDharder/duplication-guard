@@ -1,10 +1,11 @@
 {
   "name": "duplication-guard",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "private": true,
   "license": "MIT",
   "description": "Agent Skill dependencies for duplication-guard/scripts/scan.js. Install once in this skill's own directory (not per-project): cd <skill dir> && npm install.",
   "dependencies": {
-    "ignore": "^5.3.2"
+    "ignore": "^5.3.2",
+    "jscpd": "^5.0.14"
   }
 }

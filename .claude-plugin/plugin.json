@@ -1,7 +1,7 @@
 {
   "name": "duplication-guard",
   "description": "A portable Agent Skill that stops AI coding agents from silently duplicating code (and hardcoded values) instead of reusing what already exists.",
-  "version": "1.0.0",
+  "version": "2.0.0",
   "author": {
     "name": "HDharder"
   },
