@@ -1,0 +1,15 @@
+{
+  "name": "hdharder-plugins",
+  "description": "HDharder's Claude Code plugin marketplace.",
+  "owner": {
+    "name": "HDharder"
+  },
+  "plugins": [
+    {
+      "name": "duplication-guard",
+      "source": "./",
+      "description": "A portable Agent Skill that stops AI coding agents from silently duplicating code (and hardcoded values) instead of reusing what already exists.",
+      "category": "code-quality"
+    }
+  ]
+}
