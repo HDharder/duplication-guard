@@ -118,12 +118,21 @@ const KNOWN_CONFIG_I18N_PATTERNS = [
   /(^|\/)constants?(\/|$)/i,
 ];
 
-// 5 lines is the smallest block worth flagging. Anything shorter tends to be
-// a plain accessor/getter (`function getX(a) { const v = a.x; return v; }`),
-// which is common and structurally similar across totally unrelated fields —
-// flagging those as "duplicates" is pure noise across every /audit. (A
-// previous round lowered this to 4 to fit a curried-HOC test fixture; the
-// fixture was the wrong thing to change — see example/src/components/CurryHOC*.jsx.)
+// 5 lines is the smallest block the LEGACY-JS fallback engine will flag.
+// Anything shorter tends to be a plain accessor/getter
+// (`function getX(a) { const v = a.x; return v; }`), which is common and
+// structurally similar across totally unrelated fields — flagging those as
+// "duplicates" is pure noise across every /audit. (A previous round lowered
+// this to 4 to fit a curried-HOC test fixture; the fixture was the wrong
+// thing to change — see example/src/components/CurryHOC*.jsx.)
+//
+// This threshold does NOT apply to jscpd — see JSCPD_MIN_LINES below for
+// why the two engines need different values despite both nominally
+// representing "minimum lines in a duplicate". Do not merge these two
+// constants back into one without re-reading that comment: it was one
+// shared constant before, and lowering it to accommodate jscpd directly
+// reopened this exact getter-noise regression in the legacy-js fallback —
+// confirmed by direct testing, not assumed.
 const MIN_BLOCK_LINES = 5;
 const MIN_STRING_LEN = 6;
 const MIN_STRING_OCCURRENCES = 2;
@@ -719,6 +728,59 @@ function locateJscpdBinary() {
 // README.md for the specific case (CartPage/MiniCartPage) this costs us.
 const JSCPD_MIN_TOKENS = 5;
 
+// jscpd's own `--min-lines` is DELIBERATELY a different value from
+// MIN_BLOCK_LINES, not a straight translation of it — this was tested, not
+// assumed. jscpd measures "duplicated lines" as the span of the actually-
+// matched token region, which EXCLUDES a differing signature line (renamed
+// function/parameter). A realistic 6-line function pair that differs only
+// in the function name and one parameter name — e.g.
+// `calculateTotal(items)` vs. `calculateSum(products)`, otherwise identical
+// bodies (see example/src/utils/calculateTotal.ts /calculateSum.ts) — has a
+// matched region of only 4 lines once the signature is excluded, so it was
+// silently dropped at `--min-lines 5` despite being an obvious 6-line
+// duplicate to a human reader. Confirmed by testing a range of
+// `--min-lines` values (2 through 5) against the full example/ fixture set
+// plus purpose-built boundary fixtures at 4/5/7 total lines:
+//   - `--min-lines 4` recovers the reported bug and 3 more genuine pairs
+//     (DynamicClass1/2, StatusLabel1/2, buildEmail/buildEmail2) that were
+//     never in the v1.0.0 baseline either, at the cost of exactly zero
+//     additional coincidental noise pairs beyond the one already documented
+//     (CommentBraceFile1↔CartPage) — a strict improvement in every test run.
+//   - `--min-lines 3` and below reopen the kind of noise `--min-tokens` was
+//     already fighting: dozens of coincidental cross-file matches between
+//     otherwise-unrelated files sharing trivial JSX boilerplate (37 distinct
+//     pairs at `--min-lines 2` vs. 15 at `--min-lines 4`, on the same
+//     fixture set) — not usable.
+//   - This is NOT a complete fix: even a 4-5 total-line function differing
+//     ONLY in its name (same parameter name, e.g. `sumA(x)` vs `sumB(x)`)
+//     still has a matched-region span too short to clear `--min-lines 4`,
+//     confirmed with dedicated boundary fixtures. Catching every
+//     minimal-realistic-size renamed duplicate would require `--min-lines`
+//     low enough to reopen the noise above — there is no single value that
+//     avoids this tradeoff, the same honest conclusion already reached for
+//     `JSCPD_MIN_TOKENS`.
+//   - A declaration-boundary-aware post-filter (measure MIN_BLOCK_LINES
+//     against the whole enclosing function/class, not jscpd's raw matched
+//     span) was considered and deliberately NOT implemented: it would
+//     require reintroducing JS/TS-specific declaration-boundary parsing
+//     (the same fragility class this migration moved away from) as a
+//     mandatory step even for languages jscpd understands natively that
+//     our own parser doesn't (Vue, TS decorators) — and it wouldn't even
+//     help, since jscpd's tokenizer must already find the tokens similar
+//     enough to register as a clone candidate at all before any post-filter
+//     could run; a post-filter can only ever narrow jscpd's own candidate
+//     list, never recover a pair jscpd's `--min-tokens`/matching didn't
+//     find in the first place.
+// Critically, this value is NOT shared with MIN_BLOCK_LINES (the legacy-js
+// engine's own threshold) — lowering the legacy engine's threshold to 4
+// was directly confirmed, by testing, to reopen the exact getter-noise
+// regression MIN_BLOCK_LINES=5 exists to prevent (see its own comment
+// above), because the legacy engine hashes the WHOLE block with all
+// identifiers (including field-access names) blinded, unlike jscpd which
+// only "loses" the differing signature tokens. The two engines need
+// different numbers for what looks like the same config concept.
+const JSCPD_MIN_LINES = 4;
+
 // Formats scoped to the same JS/TS-family language set the rest of this
 // script already understands for hardcoded-text extraction
 // (STRING_LITERAL_EXTENSIONS/JSX_TEXT_EXTENSIONS) — not jscpd's full
@@ -753,7 +815,7 @@ function runJscpd(root, jscpdPath) {
   try {
     const args = [
       root,
-      '--min-lines', String(MIN_BLOCK_LINES),
+      '--min-lines', String(JSCPD_MIN_LINES),
       '--min-tokens', String(JSCPD_MIN_TOKENS),
       '--format', JSCPD_FORMATS,
       '--ignore', buildJscpdIgnoreGlobs(),

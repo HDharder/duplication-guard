@@ -100,11 +100,15 @@ regex/hash-based detector. `scripts/scan.js` shells out to jscpd
 (`node_modules/.bin/jscpd`) as a subprocess against the audited project
 root, requesting the `json` reporter into a temp directory, with jscpd's own
 defaults overridden to match this project's config:
-- `--min-lines` is set from `MIN_BLOCK_LINES` (the same config concept the
-  old detector used).
-- `--min-tokens` is set to a fixed `5` — see "Known limitations" below for
-  why, since jscpd has no line-only mode and this required empirical tuning
-  rather than a clean 1:1 config translation.
+- `--min-lines` is set to a fixed `4` (`JSCPD_MIN_LINES`) — **deliberately
+  not** the same value as `MIN_BLOCK_LINES` (5, the legacy-js fallback
+  engine's own threshold). See "Known limitations" below: this is an
+  empirically-tuned value, not a clean translation, and reusing
+  `MIN_BLOCK_LINES` directly for jscpd was tested and found to miss
+  realistic short duplicates with a renamed function/parameter name.
+- `--min-tokens` is set to a fixed `5` (`JSCPD_MIN_TOKENS`) — see "Known
+  limitations" below for why, since jscpd has no line-only mode and this
+  required empirical tuning rather than a clean 1:1 config translation.
 - `--format` is restricted to `javascript,jsx,typescript,tsx,vue,svelte` —
   the same language family this project already extracts hardcoded text
   for, not jscpd's full 223+-language catalog (see "Known limitations").
@@ -280,28 +284,39 @@ aren't re-reported as regressions:
   built to handle; see the v1→v2 baseline diff below for confirmed test
   results.
 - **v1.0.0 → v2.0.0 baseline change.** The final v2.0.0 `example/` numbers
-  are `scannedFiles: 44`, `structuralDuplicates: 12` array entries,
+  are `scannedFiles: 46`, `structuralDuplicates: 16` array entries,
   `classAttributeValuesExcluded: 9`, `repeatedStrings: 13`
   (`hardcoded_text_extraction: true`), up from v1.0.0's `40` / `9` / `7` /
-  `12`. Two different things are bundled in that delta and shouldn't be
+  `12`. Three different things are bundled in that delta and shouldn't be
   conflated:
-  1. **Two new fixture pairs were deliberately added** as permanent
-     regression tests for jscpd-specific capability confirmed by direct
-     testing — a TypeScript decorator-annotated class pair
-     (`src/services/ServiceA.ts`/`ServiceB.ts`) and a Vue single-file
-     component pair (`src/vue/Widget1.vue`/`Widget2.vue`). These account for
-     +4 `scannedFiles`, +2 `structuralDuplicates` entries, +2
-     `classAttributeValuesExcluded` (the shared Vue `class="widget"`), and
-     +1 `repeatedStrings` (the shared `console.log('added', ...)` string in
-     the two services) — all incidental to having added new files with
-     class attributes and repeated strings, not because jscpd changed how
+  1. **Three new fixture pairs were deliberately added** as permanent
+     regression tests for jscpd-specific capability or gaps confirmed by
+     direct testing — a TypeScript decorator-annotated class pair
+     (`src/services/ServiceA.ts`/`ServiceB.ts`), a Vue single-file component
+     pair (`src/vue/Widget1.vue`/`Widget2.vue`), and a renamed-signature
+     function pair (`src/utils/calculateTotal.ts`/`calculateSum.ts`, see the
+     `JSCPD_MIN_LINES` item below). These account for +6 `scannedFiles`, +4
+     `structuralDuplicates` entries, +2 `classAttributeValuesExcluded` (the
+     shared Vue `class="widget"`), and +1 `repeatedStrings` (the shared
+     `console.log('added', ...)` string in the two services) — all
+     incidental to having added new files with class attributes and
+     repeated strings, not because jscpd changed how
      `classAttributeValuesExcluded`/`repeatedStrings` are computed (it has
      no equivalent capability to either; that logic is untouched by the
      migration).
-  2. **The pre-existing fixture set's own structural count changed from 9 to
-     10 array entries purely because of the engine swap** — this is the
-     part that actually reflects jscpd vs. the legacy detector, and every
-     difference in it was individually investigated, not just accepted:
+  2. **Lowering `JSCPD_MIN_LINES` to 4 (see its own item below) surfaced 3
+     more genuine pairs in the pre-existing fixture set that were never in
+     the v1.0.0 baseline at all**: `DynamicClass1.jsx`/`DynamicClass2.jsx`,
+     `StatusLabel1.jsx`/`StatusLabel2.jsx`, and
+     `buildEmail.js`/`buildEmail2.js`. None of these were noise — each is a
+     genuine structural duplicate the legacy engine's `MIN_BLOCK_LINES: 5`
+     threshold (which the same fixtures were also short enough to fall
+     under) had always silently excluded too; jscpd at `--min-lines 4`
+     simply has a lower floor for what "obviously short but genuinely
+     duplicated" looks like.
+  3. **The remaining pre-existing-fixture delta (9 → 11 array entries)
+     reflects jscpd vs. the legacy detector directly** — every difference
+     was individually investigated, not just accepted:
   - **Gained**: a coincidental cross-file match between
     `CommentBraceFile1.jsx` and `CartPage.jsx` (jscpd's tokenizer finds a
     short JSX-returning tail shared between two otherwise-unrelated
@@ -323,8 +338,8 @@ aren't re-reported as regressions:
     on jscpd's internal token-range-consumption order, not just the
     threshold value. `5` was chosen as the value that recovers the most
     genuine pairs with the least noise across everything tested, not
-    because it's provably optimal. **This is the one confirmed regression
-    from the v2.0.0 migration** — a real duplicate that v1.0.0 caught and
+    because it's provably optimal. **This is a confirmed regression from
+    the v2.0.0 migration** — a real duplicate that v1.0.0 caught and
     v2.0.0, at this config, does not. If this specific pattern matters for
     your project, treat `/audit`'s output as a starting point, not
     exhaustive — this was already true before v2.0.0 (detection here has
@@ -340,17 +355,69 @@ aren't re-reported as regressions:
     `structuralDuplicates[].occurrences[].file` against `scannedFiles` or
     `repeatedStrings` paths for non-Vue files are unaffected; a Vue-aware
     consumer should be prepared for this suffixed form.
-  - **`--min-lines` applies to the actually-matched region, not total file
-    length.** Confirmed directly while writing this feature: two 5-line
-    files that differ only in an identifier on the first line (e.g. the
-    function name) can match on just lines 2-5 (4 lines), falling below
-    `--min-lines 5` and reporting no duplicate at all — even though each
-    file individually has 5 lines. This isn't a bug; it's how a real
-    diff/token-matching engine behaves, unlike the legacy detector's
-    whole-block line counting. If you're writing a minimal test fixture to
-    exercise this, give the differing line(s) enough surrounding identical
-    content that the matched region alone clears the threshold — see
-    `example/src/api/UrlDiffer1.jsx` for a real fixture sized this way.
+- **`JSCPD_MIN_LINES` (4) is deliberately a different value from
+  `MIN_BLOCK_LINES` (5, the legacy-js engine's threshold) — not a straight
+  translation of the same config concept, and this is the second confirmed
+  regression found after the initial v2.0.0 migration, discovered the same
+  way as the others: a purpose-built minimal-realistic-size fixture, not
+  assumption.** jscpd measures "duplicated lines" as the span of the
+  actually-matched token region, which **excludes** a differing signature
+  line — a realistic 6-line function pair differing only in the function
+  name and one parameter name (e.g. `calculateTotal(items)` vs.
+  `calculateSum(products)`, otherwise-identical bodies — see
+  `example/src/utils/calculateTotal.ts`/`calculateSum.ts`) has a matched
+  region of only 4 lines once the signature is excluded, silently dropped
+  at `--min-lines 5` despite being an obvious 6-line duplicate to a human
+  reader. This is systematic, not incidental like the `CartPage` case
+  above: it doesn't need a coincidental competing match to trigger, any
+  short renamed-signature function pair near the threshold is at risk.
+  Investigated by testing `--min-lines` values 2 through 5 against the full
+  `example/` fixture set, plus dedicated boundary fixtures at 4/5/7 total
+  lines with only a function name renamed, or a function name **and**
+  parameter renamed:
+  - `--min-lines 4` recovers the reported bug and the 3 additional genuine
+    pairs listed above, at the cost of exactly zero additional coincidental
+    noise pairs beyond the one already documented — a strict improvement in
+    every test performed.
+  - `--min-lines 3` and below reopen the same class of noise
+    `JSCPD_MIN_TOKENS` already fights: dozens of coincidental cross-file
+    matches between unrelated files sharing trivial JSX boilerplate (37
+    distinct pairs at `--min-lines 2` vs. 15 at `--min-lines 4`, same
+    fixture set) — not usable.
+  - **This is not a complete fix.** A 4-5 total-line function differing
+    *only* in its name (parameter name unchanged) still produces a matched
+    region too short to clear `--min-lines 4` — confirmed with dedicated
+    boundary fixtures reproducing exactly that shape. There is no single
+    `--min-lines` value that catches every minimal-realistic-size renamed
+    duplicate without reopening the noise above; this is the same honest
+    conclusion already reached for `JSCPD_MIN_TOKENS`, for the same
+    underlying reason (jscpd's matched-region size depends on how much of
+    the code differs, not just how long the code is).
+  - **A declaration-boundary-aware post-filter was considered and
+    deliberately not implemented**: measuring `MIN_BLOCK_LINES` against the
+    whole enclosing function/class (found via declaration-boundary parsing)
+    rather than jscpd's raw matched span. Rejected because (a) it would
+    reintroduce JS/TS-specific declaration parsing — the exact fragility
+    class this migration moved away from — as a mandatory step even for
+    languages jscpd understands natively that this project's own parser
+    never has (Vue, TS decorators), and (b) it wouldn't actually help: a
+    post-filter can only narrow jscpd's own candidate list, never recover a
+    pair jscpd's tokenizer didn't already find similar enough to register
+    as a clone candidate in the first place.
+  - **This value is NOT shared with `MIN_BLOCK_LINES`, and lowering
+    `MIN_BLOCK_LINES` itself to 4 was directly tested and confirmed to
+    reopen a previously-fixed regression**: the legacy-js engine hashes the
+    *whole* block with every identifier (including field-access names)
+    blinded, so two structurally-identical-but-unrelated 4-line accessors
+    (`function getUserName(user) { const value = user.name; return value; }`
+    vs. `function getProductPrice(item) { const value = item.price; return
+    value; }`) collide again at `MIN_BLOCK_LINES: 4` — this is the exact
+    noise case a much earlier round already fixed by raising this threshold
+    to 5 for a curried-HOC fixture, and it reappears if the two engines'
+    thresholds are naively merged into one shared constant. jscpd does not
+    have this specific failure mode (it never hashes the whole block; only
+    the matched region matters), which is why its own threshold could
+    safely move independently.
 - **Repeated-string detection only counts repetition across different
   files.** A string hardcoded three times within the *same* file is not
   reported by `scripts/scan.js` (`findRepeatedStrings` counts distinct files

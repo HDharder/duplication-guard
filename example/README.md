@@ -192,6 +192,20 @@ are in scope.
     limitations" for why. `"widget"` (the shared `class="widget"` value)
     also correctly shows up in `classAttributeValuesExcluded`, scoped to
     each `.vue` file individually, same as any other file type.
+21. **A renamed-signature function pair, sized exactly at the boundary
+    `JSCPD_MIN_LINES` is meant to protect** —
+    [`src/utils/calculateTotal.ts`](src/utils/calculateTotal.ts) and
+    [`src/utils/calculateSum.ts`](src/utils/calculateSum.ts) are identical
+    6-line functions differing only in the function name
+    (`calculateTotal`/`calculateSum`) and one parameter name
+    (`items`/`products`). At jscpd's default `--min-lines`-from-legacy
+    translation (5), this pair went undetected: the matched token region
+    excludes the differing signature line, leaving only a 4-line match. This
+    was the second confirmed regression found after the initial v2.0.0
+    migration (see root README's "Known limitations" for the full
+    investigation and why `JSCPD_MIN_LINES` is deliberately not the same
+    value as the legacy engine's `MIN_BLOCK_LINES`). Kept as a permanent
+    regression fixture — this pair must appear in `structuralDuplicates`.
 
 *Note on fixture placement:* [`schema.generated.js`](../schema.generated.js)
 lives at the repo root (`example/schema.generated.js`, one level up from this
@@ -210,8 +224,8 @@ node ../scripts/scan.js .
 Expected output (v2.0.0+, `structuralDuplicatesEngine: "jscpd"` — see root
 README's "Known limitations" for the full v1→v2 baseline diff and why it
 changed):
-- `scannedFiles`: **44**.
-- `structuralDuplicates`: **12 array entries, 11 distinct file pairs**
+- `scannedFiles`: **46**.
+- `structuralDuplicates`: **16 array entries, 15 distinct file pairs**
   (`CountrySelect.jsx`/`LanguageSelect.jsx` appears as two separate entries
   — one per matched code fragment — rather than merged into one group the
   way the old hash-bucketed engine did; every consumer should treat each
@@ -224,24 +238,34 @@ changed):
   (expected, not a bug — see issue 18 above), the two `@Injectable`
   services (issue 19), the two Vue widgets — reported as
   `Widget1.vue:javascript` / `Widget2.vue:javascript`, not bare file paths
-  (issue 20) — **and** a coincidental cross-file match between
-  `CommentBraceFile1.jsx` and `CartPage.jsx` that jscpd's tokenizer finds
-  but the old engine didn't (both have a short JSX-returning tail with
-  similar token shape) — this is exactly the kind of "over-report, let the
-  agent's semantic judgment filter it" noise `/audit` step 2 already
+  (issue 20), `calculateTotal.ts`/`calculateSum.ts` (issue 21, only
+  detected at `JSCPD_MIN_LINES: 4` — this is the fixture that pair exists
+  to protect), and three more genuine pairs `JSCPD_MIN_LINES: 4` also
+  surfaces that were never in the v1.0.0 baseline at all:
+  `DynamicClass1.jsx`/`DynamicClass2.jsx`,
+  `StatusLabel1.jsx`/`StatusLabel2.jsx`, and
+  `buildEmail.js`/`buildEmail2.js` — **and** a coincidental cross-file match
+  between `CommentBraceFile1.jsx` and `CartPage.jsx` that jscpd's tokenizer
+  finds but the old engine didn't (both have a short JSX-returning tail
+  with similar token shape) — this is exactly the kind of "over-report, let
+  the agent's semantic judgment filter it" noise `/audit` step 2 already
   expects, not a new class of problem. **`CartPage.jsx`/`MiniCartPage.jsx`
   itself is NOT in this list** even though it's a genuine duplicate and was
   in the pre-jscpd baseline — jscpd's greedy token-range matching lets the
   coincidental `CommentBraceFile1`↔`CartPage` match "claim" the token range
   that would otherwise also match `MiniCartPage.jsx`, so the real pair goes
   unreported at this `--min-tokens` value. This is real, observed jscpd
-  behavior (not a config mistake — see root README for detail), and is the
-  one known regression from the engine migration.
+  behavior (not a config mistake — see root README for detail), and is one
+  of two known regressions from the engine migration (the other being the
+  `JSCPD_MIN_LINES` vs. `MIN_BLOCK_LINES` split — see issue 21 and root
+  README's "Known limitations").
 - `classAttributeValuesExcluded`: **nine** entries — `"avatar"` (x2 files),
   `"border rounded px-2 py-1 text-sm"` (x3 files),
   `"flex items-center wrapped-brace"` (`BracedClassName1.jsx` only),
   `"active"` (`IconButton.jsx` only), and `"widget"` (x2 files,
-  `Widget1.vue`/`Widget2.vue`) — each entry names its own file.
+  `Widget1.vue`/`Widget2.vue`) — each entry names its own file. (Unaffected
+  by the `calculateTotal`/`calculateSum` fixture — it has no class
+  attributes.)
 - `repeatedStrings`: **13** entries — the error message, `"active"` (from
   the two `StatusLabel*` files, *not* `IconButton.jsx`),
   `"welcome to the page"`, `"flex items-center wrapped-brace"` (from the two
