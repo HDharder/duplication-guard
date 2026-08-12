@@ -408,13 +408,23 @@ aren't re-reported as regressions:
     matches between unrelated files sharing trivial JSX boilerplate (37
     distinct pairs at `--min-lines 2` vs. 15 at `--min-lines 4`, same
     fixture set) — not usable.
-  - **This is not a complete fix.** A 4-5 total-line function differing
-    *only* in its name (parameter name unchanged) still produces a matched
-    region too short to clear `--min-lines 4` — confirmed with dedicated
-    boundary fixtures reproducing exactly that shape. There is no single
-    `--min-lines` value that catches every minimal-realistic-size renamed
-    duplicate without reopening the noise above; this is the same honest
-    conclusion already reached for `JSCPD_MIN_TOKENS`, for the same
+  - **This is not a complete fix, and the gap is wider than "name renamed,
+    parameter unchanged" alone.** A 4-5 total-line function differing only
+    in its name (parameter name unchanged) still produces a matched region
+    too short to clear `--min-lines 4` — but so does the more common
+    real-world case of the function name **and** every parameter renamed
+    (e.g. `calc(a, b)` -> `compute(x, y)`, logically identical 6-line body),
+    confirmed directly the same way: `--min-tokens 1` catches it,
+    `--min-tokens 5` (this project's real value) does not. Both are the
+    same underlying failure mode — the matched token region shrinks to
+    exclude whatever differs in the signature, and a fully-renamed
+    signature just excludes more of it — so don't read the narrower
+    single-parameter phrasing above as the boundary of the problem; treat
+    any short renamed-signature function pair near the threshold as at
+    risk, regardless of how much of the signature was renamed. There is no
+    single `--min-lines` value that catches every minimal-realistic-size
+    renamed duplicate without reopening the noise above; this is the same
+    honest conclusion already reached for `JSCPD_MIN_TOKENS`, for the same
     underlying reason (jscpd's matched-region size depends on how much of
     the code differs, not just how long the code is).
   - **A declaration-boundary-aware post-filter was considered and
@@ -442,6 +452,42 @@ aren't re-reported as regressions:
     have this specific failure mode (it never hashes the whole block; only
     the matched region matters), which is why its own threshold could
     safely move independently.
+- **jscpd is run with `--cross-formats javascript,jsx,typescript,tsx`,
+  because without it jscpd NEVER compares code across different formats,
+  even byte-for-byte-identical logic.** Confirmed directly: a `.js` file
+  and a `.ts` file with an otherwise-identical function landed in
+  completely separate format buckets (`javascript`: 1 file analyzed, 0%
+  duplication / `typescript`: 1 file analyzed, 0% duplication — never
+  compared against each other) even at `--min-tokens 1`. In practice this
+  made a gradual `.js` -> `.ts` migration (or `.jsx` -> `.tsx`) — an
+  extremely common refactor — structurally invisible for however long the
+  same logic lived in both files, no matter how low the thresholds were,
+  because format is jscpd's outermost partition, checked before any token
+  comparison runs. `--cross-formats` is a real, documented jscpd flag, not
+  an undocumented workaround: formats named in the same group are compared
+  against each other, with TS type annotations stripped before comparison.
+  Confirmed fixed with a dedicated `formatDate`(`.js`)/`formatDay`(`.ts`)
+  regression fixture — see `example/src/utils/formatDateJs.js`/
+  `formatDateTs.ts` — 0 matches without the flag, 1 clean 72-token match
+  with it; also confirmed working the same way for a `.jsx`/`.tsx`
+  component pair.
+  - **Accepted cost, also directly tested**: enabling this on the
+    `example/` fixture set surfaces three new low-token boilerplate false
+    positives alongside the genuine catch (`CartPage.jsx`/`buildEmail.js`,
+    `ErrorPage.jsx`/`buildEmail.js`, and `SingleParamArrow1.jsx`/
+    `identity1.ts` — all matched only on a trivial shared wrapper shape,
+    8-12 tokens each, not real logic). This is not a new category of noise:
+    it is the same low-token-near-threshold false-positive class this
+    project already accepts and documents elsewhere (e.g. the
+    `UrlDiffer1`/`UrlDiffer2` raw candidate, 25 tokens) — the calling agent
+    is already expected to filter `structuralDuplicates` before proposing
+    anything, per every note in this report.
+  - **Only the javascript/jsx/typescript/tsx family is grouped this way —
+    vue and svelte are deliberately excluded.** jscpd already extracts
+    their embedded `<script>` blocks into a same-named format bucket (e.g.
+    a `.vue` file's script contents get compared as `"javascript"`) on its
+    own, a different, already-existing mechanism this flag does not need
+    to touch.
 - **`normalizeForHash` (the legacy-js engine only) no longer blinds numeric
   literals to a generic token.** This was a real bug, found by direct
   testing at a realistic scale (180 files templated from the same source,
@@ -477,6 +523,120 @@ aren't re-reported as regressions:
   round (see the `UrlDiffer1`/`UrlDiffer2` fixture, a deliberately accepted
   raw candidate) and was kept for the same "catch by shape, let the agent's
   judgment filter differing literal content" philosophy.
+- **`normalizeForHash` (the legacy-js engine only) now strips `export`/
+  `export default` and TypeScript type annotations from a block's
+  signature before hashing.** This closes the legacy-js fallback's own
+  version of the JS->TS migration gap fixed above for jscpd — a different
+  root cause, same practical consequence. Confirmed directly: a plain JS
+  function and a byte-for-byte-identical TS function (the same
+  `formatDate`/`formatDay` pair used for the jscpd fixture) normalized to
+  literally different text — `function ID(ID) { ... }` vs. `export
+  function ID(ID: ID): ID { ... }` — purely because of the extra `export`
+  and `: Type` tokens the old normalization included verbatim, breaking
+  the match even though the logic is identical and neither `export` nor a
+  type annotation changes runtime behavior. The stripping is scoped to the
+  signature only — everything from the start of the block up to its first
+  `{` or `=>` — found the same way `extractBlocks` finds a block in the
+  first place; a colon inside the function *body* (an object literal like
+  `{ role: name }`) is confirmed untouched, tested directly against a
+  dedicated fixture with an object-literal body.
+  - **Accepted, tested risk, not hypothetical**: two blocks whose ONLY
+    difference is a parameter's TS type (e.g. `x: number` vs. `x: string`,
+    identical body `return x + x`, which behaves very differently at
+    runtime — arithmetic vs. string concatenation) now collide, confirmed
+    directly. This is real, but not a *new* risk category: call targets are
+    already blinded to a generic `ID` regardless of type (see the
+    identifier-blinding item below), so this detector already collapses
+    pairs whose real-world behavior differs despite identical shape, by
+    design, on the understanding that the agent applies semantic judgment
+    and gets human confirmation before centralizing anything. Stripping
+    types doesn't create a new failure mode, only a new path into the one
+    already accepted.
+  - Kept as a permanent regression fixture alongside the jscpd
+    `--cross-formats` fixture above — see
+    `example/src/utils/formatDateJs.js`/`formatDateTs.ts`; this pair must
+    appear in `structuralDuplicates` under both engines.
+
+### More legacy-js-only implementation limitations
+
+The four items below, like the two migration-gap fixes just above, are all
+specific to `normalizeForHash`/`extractBlocks`/`resolveArrowBody` — legacy-js's
+own implementation, never called by jscpd (the primary engine as of v2.0.0).
+Grouped together here, rather than scattered through the general limitations
+below, so the scope is unambiguous at a glance: none of the four apply when
+`report.structuralDuplicatesEngine` is `"jscpd"`.
+
+- **Comment stripping is string-aware (the legacy-js engine only), via a
+  single shared character-scan function (`stripCommentsAwareOfStrings`),
+  used both for brace-depth counting in `extractBlocks` and for hash
+  normalization in `normalizeForHash` — both legacy-js-only functions;
+  jscpd does its own tokenizing and never calls either.** A naive
+  regex-based stripper gets two things wrong:
+  a `//` inside a string (e.g. a URL like `'https://api.example.com/x'`)
+  isn't a real comment and must not truncate the rest of the line; and a
+  stray `{`/`}` a human left inside a `//` comment isn't real code and must
+  not affect brace-depth counting for the rest of the file (previously, one
+  could "leak" a function's extracted block past its real closing brace,
+  swallowing whatever function came after it). The shared function tracks
+  string state (single/double/template-literal, with backslash-escape
+  awareness) character by character rather than trying to fix this with two
+  separate regexes.
+- **`normalizeForHash` (the legacy-js engine only) blinds every non-keyword
+  identifier to a generic `ID` token, with no exceptions — including
+  identifiers used as a call target** (`fetchUsers(...)` and
+  `deleteAllOrders(...)` both normalize to `ID(...)`).
+  This is deliberate, not an oversight: `SKILL.md` promises to catch
+  duplication by *purpose*, not just literal text, which requires seeing
+  past a renamed helper (`trackEvent(...)` vs. `logEvent(...)`, identical
+  body) — and that requires blinding call targets along with every other
+  identifier, since there's no reliable way to tell "renamed but equivalent"
+  apart from "same shape, opposite effect" by regex alone. The known
+  consequence: two structurally identical blocks that call functions with
+  clearly opposing real-world effects (e.g. a data-fetch helper vs. a
+  bulk-delete helper) can be reported as the same structural candidate. This
+  is treated the same way as any other coincidental structural match this
+  scanner over-reports by design (e.g. two unrelated components that happen
+  to both use `useState` and a `div`) — it relies on the agent's semantic
+  judgment (`SKILL.md`'s `/audit` step 2 calls this out explicitly: open the
+  source and check whether the diverging calls are actually equivalent
+  before proposing anything) and mandatory human confirmation before
+  anything is centralized, rather than on the script reducing what it
+  reports. An earlier revision tried making the script preserve call-target
+  names specifically to close this gap; it was reverted because it directly
+  fought the "catch renamed duplicates" goal (it had to special-case
+  `function name(` declarations to avoid breaking that), and the risk it was
+  guarding against was already covered by the two layers above it.
+- **Curried arrow functions (HOC pattern) are resolved generically (the
+  legacy-js engine only), but only explicitly tested up to 2 levels of
+  currying** — e.g. `const withLogging = (Component) => (props) => { ...
+  };`. The scanner distinguishes a real parenthesized-expression body from
+  another curried parameter list by checking what follows the
+  parenthesized group's closing `)`: another `=>` means it was a parameter
+  list, not the body, and resolution continues from there
+  (`resolveArrowBody` in `scripts/scan.js` — legacy-js only; jscpd handles
+  arrow-chain parsing itself).
+  This mechanism loops rather than handling only one level, so chains longer
+  than 2 (`(a) => (b) => (c) => { ... }`) are handled by the same code path,
+  but are not covered by the test fixtures — treat deeper currying as
+  unverified rather than guaranteed to work.
+- **`MIN_BLOCK_LINES` is 5 (the legacy-js engine only — jscpd has its own,
+  separate `JSCPD_MIN_LINES`; see above for why the two are not the same
+  constant).** Blocks shorter than that are never considered for structural
+  duplication, even if two of them are byte-for-byte identical after
+  normalization. This is deliberate: below ~5 lines, the
+  most common shape is a plain accessor/getter
+  (`function getX(a) { const v = a.x; return v; }`), and two unrelated
+  getters for unrelated fields are structurally identical under
+  normalization but not a real duplication concern — flagging them would add
+  noise to every `/audit` in exchange for catching a vanishingly rare
+  genuine 4-line duplicate. Do not lower this threshold to accommodate a
+  specific test fixture; make the fixture realistically sized instead (see
+  `example/src/components/CurryHOC1.jsx` for the fixture that used to
+  motivate a lower threshold, and why it was changed instead of the
+  threshold).
+
+### General limitations (apply regardless of which structural-detection engine ran)
+
 - **Repeated-string detection only counts repetition across different
   files.** A string hardcoded three times within the *same* file is not
   reported by `scripts/scan.js` (`findRepeatedStrings` counts distinct files
@@ -538,67 +698,6 @@ aren't re-reported as regressions:
   (e.g. `` className={`border rounded ${active ? 'bg-blue' : 'bg-gray'}`} ``)
   is not static text and is not a valid "extract this into a constant"
   candidate as-is, so it's excluded rather than reported misleadingly.
-- **Comment stripping is string-aware, via a single shared character-scan
-  function (`stripCommentsAwareOfStrings`), used both for brace-depth
-  counting in `extractBlocks` and for hash normalization in
-  `normalizeForHash`.** A naive regex-based stripper gets two things wrong:
-  a `//` inside a string (e.g. a URL like `'https://api.example.com/x'`)
-  isn't a real comment and must not truncate the rest of the line; and a
-  stray `{`/`}` a human left inside a `//` comment isn't real code and must
-  not affect brace-depth counting for the rest of the file (previously, one
-  could "leak" a function's extracted block past its real closing brace,
-  swallowing whatever function came after it). The shared function tracks
-  string state (single/double/template-literal, with backslash-escape
-  awareness) character by character rather than trying to fix this with two
-  separate regexes.
-- **`normalizeForHash` blinds every non-keyword identifier to a generic `ID`
-  token, with no exceptions — including identifiers used as a call target**
-  (`fetchUsers(...)` and `deleteAllOrders(...)` both normalize to `ID(...)`).
-  This is deliberate, not an oversight: `SKILL.md` promises to catch
-  duplication by *purpose*, not just literal text, which requires seeing
-  past a renamed helper (`trackEvent(...)` vs. `logEvent(...)`, identical
-  body) — and that requires blinding call targets along with every other
-  identifier, since there's no reliable way to tell "renamed but equivalent"
-  apart from "same shape, opposite effect" by regex alone. The known
-  consequence: two structurally identical blocks that call functions with
-  clearly opposing real-world effects (e.g. a data-fetch helper vs. a
-  bulk-delete helper) can be reported as the same structural candidate. This
-  is treated the same way as any other coincidental structural match this
-  scanner over-reports by design (e.g. two unrelated components that happen
-  to both use `useState` and a `div`) — it relies on the agent's semantic
-  judgment (`SKILL.md`'s `/audit` step 2 calls this out explicitly: open the
-  source and check whether the diverging calls are actually equivalent
-  before proposing anything) and mandatory human confirmation before
-  anything is centralized, rather than on the script reducing what it
-  reports. An earlier revision tried making the script preserve call-target
-  names specifically to close this gap; it was reverted because it directly
-  fought the "catch renamed duplicates" goal (it had to special-case
-  `function name(` declarations to avoid breaking that), and the risk it was
-  guarding against was already covered by the two layers above it.
-- **Curried arrow functions (HOC pattern) are resolved generically, but only
-  explicitly tested up to 2 levels of currying** — e.g.
-  `const withLogging = (Component) => (props) => { ... };`. The scanner
-  distinguishes a real parenthesized-expression body from another curried
-  parameter list by checking what follows the parenthesized group's closing
-  `)`: another `=>` means it was a parameter list, not the body, and
-  resolution continues from there (`resolveArrowBody` in `scripts/scan.js`).
-  This mechanism loops rather than handling only one level, so chains longer
-  than 2 (`(a) => (b) => (c) => { ... }`) are handled by the same code path,
-  but are not covered by the test fixtures — treat deeper currying as
-  unverified rather than guaranteed to work.
-- **`MIN_BLOCK_LINES` is 5.** Blocks shorter than that are never considered
-  for structural duplication, even if two of them are byte-for-byte
-  identical after normalization. This is deliberate: below ~5 lines, the
-  most common shape is a plain accessor/getter
-  (`function getX(a) { const v = a.x; return v; }`), and two unrelated
-  getters for unrelated fields are structurally identical under
-  normalization but not a real duplication concern — flagging them would add
-  noise to every `/audit` in exchange for catching a vanishingly rare
-  genuine 4-line duplicate. Do not lower this threshold to accommodate a
-  specific test fixture; make the fixture realistically sized instead (see
-  `example/src/components/CurryHOC1.jsx` for the fixture that used to
-  motivate a lower threshold, and why it was changed instead of the
-  threshold).
 - **Only the target directory's own `.gitignore` is honored — nested
   `.gitignore` files in subdirectories are not discovered or merged.** Real
   glob/negation syntax (`*.generated.js`, `!keepme.jsx`, anchored patterns,

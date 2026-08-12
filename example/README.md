@@ -206,6 +206,32 @@ are in scope.
     investigation and why `JSCPD_MIN_LINES` is deliberately not the same
     value as the legacy engine's `MIN_BLOCK_LINES`). Kept as a permanent
     regression fixture — this pair must appear in `structuralDuplicates`.
+22. **A JS→TS migration pair, exercising the `--cross-formats` fix** —
+    [`src/utils/formatDateJs.js`](src/utils/formatDateJs.js) and
+    [`src/utils/formatDateTs.ts`](src/utils/formatDateTs.ts) are the same
+    7-line date-formatting function, one plain JS, the other with `export`
+    and TS type annotations added (`formatDate`/`formatDay`, otherwise
+    identical) — the realistic mid-migration state of a `.js` file being
+    ported to `.ts`. Before the fix this pair was invisible to *both*
+    engines, for two different root causes: jscpd never compared across
+    format buckets at all (`javascript` and `typescript` were scanned as
+    fully separate populations, confirmed even at `--min-tokens 1`), and the
+    legacy-js fallback's `normalizeForHash` included the extra `export` and
+    `: Type` tokens literally, so even a same-format hash never matched
+    either. Kept as a permanent regression fixture covering both engines —
+    this pair must appear in `structuralDuplicates` regardless of which
+    engine produced the report (see root README's "Known limitations" for
+    the fix and its accepted tradeoffs). Enabling jscpd's `--cross-formats`
+    also surfaces three coincidental low-token boilerplate matches elsewhere
+    in this fixture set: `CartPage.jsx`/`buildEmail.js` and
+    `ErrorPage.jsx`/`buildEmail.js` (both matched only on the trivial
+    `const X = () => { return ... }` wrapper shape), and
+    `SingleParamArrow1.jsx`/`identity1.ts` (matched only on the
+    single-param-arrow-with-console.log-and-return shape, despite doing
+    different things — one doubles a number, the other returns it
+    unchanged) — the same accepted "raw candidate, agent filters it" noise
+    class as issue 21's `CommentBraceFile1`↔`CartPage` match, not a new
+    kind of problem.
 
 *Note on fixture placement:* [`schema.generated.js`](../schema.generated.js)
 lives at the repo root (`example/schema.generated.js`, one level up from this
@@ -223,9 +249,10 @@ node ../scripts/scan.js .
 
 Expected output (v2.0.0+, `structuralDuplicatesEngine: "jscpd"` — see root
 README's "Known limitations" for the full v1→v2 baseline diff and why it
-changed):
-- `scannedFiles`: **46**.
-- `structuralDuplicates`: **16 array entries, 15 distinct file pairs**
+changed; v2.2.0 added `--cross-formats` and two new fixture files — see
+below):
+- `scannedFiles`: **48**.
+- `structuralDuplicates`: **20 array entries, 19 distinct file pairs**
   (`CountrySelect.jsx`/`LanguageSelect.jsx` appears as two separate entries
   — one per matched code fragment — rather than merged into one group the
   way the old hash-bucketed engine did; every consumer should treat each
@@ -240,23 +267,30 @@ changed):
   `Widget1.vue:javascript` / `Widget2.vue:javascript`, not bare file paths
   (issue 20), `calculateTotal.ts`/`calculateSum.ts` (issue 21, only
   detected at `JSCPD_MIN_LINES: 4` — this is the fixture that pair exists
-  to protect), and three more genuine pairs `JSCPD_MIN_LINES: 4` also
+  to protect), `formatDateJs.js`/`formatDateTs.ts` (issue 22, only detected
+  with `--cross-formats` enabled — this is the fixture that flag exists to
+  protect), and three more genuine pairs `JSCPD_MIN_LINES: 4` also
   surfaces that were never in the v1.0.0 baseline at all:
   `DynamicClass1.jsx`/`DynamicClass2.jsx`,
   `StatusLabel1.jsx`/`StatusLabel2.jsx`, and
-  `buildEmail.js`/`buildEmail2.js` — **and** a coincidental cross-file match
-  between `CommentBraceFile1.jsx` and `CartPage.jsx` that jscpd's tokenizer
-  finds but the old engine didn't (both have a short JSX-returning tail
-  with similar token shape) — this is exactly the kind of "over-report, let
-  the agent's semantic judgment filter it" noise `/audit` step 2 already
-  expects, not a new class of problem. **`CartPage.jsx`/`MiniCartPage.jsx`
-  itself is NOT in this list** even though it's a genuine duplicate and was
-  in the pre-jscpd baseline — jscpd's greedy token-range matching lets the
-  coincidental `CommentBraceFile1`↔`CartPage` match "claim" the token range
-  that would otherwise also match `MiniCartPage.jsx`, so the real pair goes
-  unreported at this `--min-tokens` value. This is real, observed jscpd
-  behavior (not a config mistake — see root README for detail), and is one
-  of two known regressions from the engine migration (the other being the
+  `buildEmail.js`/`buildEmail2.js` — **and** four coincidental cross-file
+  matches jscpd's tokenizer finds but the old engine didn't: three that
+  needed no `--cross-formats` at all —
+  `CommentBraceFile1.jsx`/`CartPage.jsx` (both have a short JSX-returning
+  tail with similar token shape) — plus, once `--cross-formats` is enabled
+  for the JS/TS family (issue 22), `CartPage.jsx`/`buildEmail.js`,
+  `ErrorPage.jsx`/`buildEmail.js`, and `SingleParamArrow1.jsx`/`identity1.ts`
+  (all matched on trivial shared wrapper shape, not real logic) — this is
+  exactly the kind of "over-report, let the agent's semantic judgment
+  filter it" noise `/audit` step 2 already expects, not a new class of
+  problem. **`CartPage.jsx`/`MiniCartPage.jsx` itself is NOT in this
+  list** even though it's a genuine duplicate and was in the pre-jscpd
+  baseline — jscpd's greedy token-range matching lets the coincidental
+  `CommentBraceFile1`↔`CartPage` match "claim" the token range that would
+  otherwise also match `MiniCartPage.jsx`, so the real pair goes unreported
+  at this `--min-tokens` value. This is real, observed jscpd behavior (not
+  a config mistake — see root README for detail), and is one of two known
+  regressions from the engine migration (the other being the
   `JSCPD_MIN_LINES` vs. `MIN_BLOCK_LINES` split — see issue 21 and root
   README's "Known limitations").
 - `classAttributeValuesExcluded`: **nine** entries — `"avatar"` (x2 files),

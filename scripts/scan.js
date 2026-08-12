@@ -397,8 +397,54 @@ function stripCommentsAwareOfStrings(source) {
   return out;
 }
 
+// Strips `export`/`export default` and TypeScript type annotations (param
+// types and return type) from a block's signature only — never touches the
+// body — before normalizeForHash runs. Confirmed by direct testing that
+// without this, a plain JS function and a byte-for-byte-identical TS
+// function (an extremely common mid-migration state: `.js` -> `.ts`, same
+// logic, added `export`, added `: Type` annotations) hash differently and
+// never match, even after Achado 1's jscpd `--cross-formats` fix closed
+// the analogous gap for the primary engine — this is the legacy-js
+// fallback's own version of the same bug, with a different root cause
+// (literal extra tokens the block-hash includes, not format bucketing).
+// Scope is deliberately signature-only: the cut point is the first `{` or
+// `=>` in the block (whichever comes first), so a `:` inside the function
+// BODY (an object literal like `{ role: name }`) is never touched — tested
+// directly to confirm object-literal bodies come through unmodified.
+// Accepted, tested risk: two blocks whose ONLY difference is a parameter's
+// TS type (e.g. `x: number` vs `x: string`, identical body `return x + x`,
+// which behaves very differently at runtime — arithmetic vs. concatenation)
+// now collide. This is real, not hypothetical, confirmed directly — but it
+// is not a NEW risk category: call targets are already blinded to a
+// generic `ID` regardless of type (see that decision above), so this
+// detector already collapses pairs whose real-world behavior differs
+// despite identical shape, by design, on the understanding that the agent
+// applies semantic judgment and gets human confirmation before centralizing
+// anything. Stripping types doesn't create a new failure mode, only a new
+// path into the one already accepted.
+function stripSignatureExportAndTypes(source) {
+  const braceIdx = source.indexOf('{');
+  const arrowIdx = source.indexOf('=>');
+  let cutIndex;
+  if (braceIdx === -1 && arrowIdx === -1) return source;
+  if (braceIdx === -1) cutIndex = arrowIdx + 2;
+  else if (arrowIdx === -1) cutIndex = braceIdx;
+  else cutIndex = arrowIdx < braceIdx ? arrowIdx + 2 : braceIdx;
+
+  let header = source.slice(0, cutIndex);
+  const rest = source.slice(cutIndex);
+
+  header = header.replace(/^(\s*)export\s+/, '$1').replace(/^(\s*)default\s+/, '$1');
+  // Return type: `): Type {` or `): Type =>` -> `) {` / `) =>`.
+  header = header.replace(/\)\s*:\s*[A-Za-z_$][\w$.[\]<>,\s|&]*?(?=(\s*=>)|$)/, ') ');
+  // Param types: `name: Type` before `,`, `)`, or a default-value `=` -> `name`.
+  header = header.replace(/([A-Za-z_$][\w$]*)\s*:\s*[A-Za-z_$][\w$.[\]<>\s|&]*(?=[,)=])/g, '$1');
+
+  return header + rest;
+}
+
 function normalizeForHash(source) {
-  return stripCommentsAwareOfStrings(source)
+  return stripSignatureExportAndTypes(stripCommentsAwareOfStrings(source))
     .replace(/(['"`])(?:(?=(\\?))\2.)*?\1/g, 'STR')
     // Numeric literals are deliberately NOT blinded to a generic token,
     // unlike identifiers and strings above. This was tested, not assumed:
@@ -817,6 +863,43 @@ const JSCPD_MIN_LINES = 4;
 // enhancement now that jscpd does the heavy lifting, but out of scope here.
 const JSCPD_FORMATS = 'javascript,jsx,typescript,tsx,vue,svelte';
 
+// Without this, jscpd NEVER compares code across different formats, even
+// byte-for-byte-identical logic — confirmed directly: a `.js` file and a
+// `.ts` file with an otherwise-identical function landed in completely
+// separate format buckets (javascript: 1 file analyzed, 0% duplication /
+// typescript: 1 file analyzed, 0% duplication — never compared against
+// each other) even at `--min-tokens 1`. In practice this makes a gradual
+// `.js` -> `.ts` migration (or `.jsx` -> `.tsx`) — an extremely common
+// refactor — structurally invisible for however long the same logic lives
+// in both files, no matter how low the thresholds are, because format is
+// jscpd's outermost partition, checked before any token comparison runs.
+// jscpd's own `--cross-formats` flag (a real, documented option, not an
+// undocumented workaround) fixes exactly this: formats named in the same
+// group are compared against each other, with TS type annotations
+// stripped before comparison. Confirmed directly with a `formatDate`
+// (.js) / `formatDay` (.ts) pair — identical logic, differing only in an
+// `export`, a rest of the TS-only param/return type annotations, and the
+// function name — 0 matches without this flag, 1 clean 72-token match
+// with it. Also confirmed working the same way for a `.jsx`/`.tsx`
+// component pair.
+// Accepted cost, also directly tested: enabling this on the example/
+// fixture set surfaces 3 new candidate pairs, not 1 — alongside the
+// genuine JS/TS catch, 2 are boilerplate false positives (an unrelated
+// page component and a one-line email-template helper, matched only on
+// the trivial `const X = () => { return ... }` wrapper shape, 8-12
+// tokens each). This is NOT a new category of noise: it's the same
+// low-token-near-threshold false-positive class this project already
+// accepts and documents elsewhere (e.g. the UrlDiffer1/UrlDiffer2 raw
+// candidate, 25 tokens) — the calling agent is already expected to filter
+// structuralDuplicates before proposing anything, per every note in this
+// report. Only the javascript/jsx/typescript/tsx family is grouped here;
+// vue and svelte are deliberately left out of this group — jscpd already
+// extracts their embedded <script> blocks into a same-named format bucket
+// (e.g. a .vue file's script contents get compared as "javascript") on
+// its own, which is a different, already-existing mechanism this flag
+// does not need to touch.
+const JSCPD_CROSS_FORMATS = 'javascript,jsx,typescript,tsx';
+
 function buildJscpdIgnoreGlobs() {
   return Array.from(IGNORED_DIR_NAMES)
     .map((name) => `**/${name}/**`)
@@ -843,6 +926,7 @@ function runJscpd(root, jscpdPath) {
       '--min-lines', String(JSCPD_MIN_LINES),
       '--min-tokens', String(JSCPD_MIN_TOKENS),
       '--format', JSCPD_FORMATS,
+      '--cross-formats', JSCPD_CROSS_FORMATS,
       '--ignore', buildJscpdIgnoreGlobs(),
       '--reporters', 'json',
       '--output', outDir,
