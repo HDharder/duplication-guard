@@ -70,3 +70,39 @@ own step 0 does in Claude Code.
 
 Config file location is unchanged: `.duplication-guard/config.json` at the
 project root, seeded from `config.default.json`.
+
+## Locating `config.schema.json` — needed for "toggle" and "status" requests
+
+`adapters/AGENTS.md.snippet.md` (what you pasted into `AGENTS.md`) tells
+Codex to check "this skill's `config.schema.json`" for the authoritative
+list of config keys whenever it needs to validate a key (a "turn on/off X"
+request) or report the current config (a "what's the status" request).
+That instruction has no location baked into it — in Claude Code,
+`SKILL.md`'s "Locating this skill's own files" section resolves it
+automatically via `${CLAUDE_PLUGIN_ROOT}`; Codex has no equivalent
+mechanism, so without an explicit path Codex's only options are guessing
+from training data (the exact anti-pattern this project has already fixed
+more than once for Claude Code) or silently failing.
+
+No separate registration is needed: `config.schema.json` and
+`config.default.json` live in **this skill's root directory**, right next
+to `scripts/scan.js`. The absolute path already in `AGENTS.md` for the
+scanner command is the same base path — just swap the filename:
+
+```
+/absolute/path/to/duplication-guard/config.schema.json
+/absolute/path/to/duplication-guard/config.default.json
+```
+
+Add a line to `AGENTS.md` making this explicit, e.g. "This skill is
+installed at `/absolute/path/to/duplication-guard` — `scripts/scan.js`,
+`config.schema.json`, and `config.default.json` all live directly inside
+that directory." One registered path covers all three files.
+
+If no path is ever registered, `AGENTS.md.snippet.md` still lists every
+current key inline (with descriptions) as a fallback, so simple
+`/toggle`/`/status`-equivalent requests keep working without a file read.
+That inline copy is manually kept in sync with `config.schema.json` and
+can go stale if the schema grows — treat it as a convenience default, not
+the authoritative list, and prefer reading the real file whenever the path
+is known.

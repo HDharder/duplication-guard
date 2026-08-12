@@ -47,9 +47,15 @@ tools without native slash commands:
   project so far.
 
 Config lives in `.duplication-guard/config.json` at the project root
-(created from `config.default.json` on first use). Keys — see this skill's
-`config.schema.json` for the authoritative list, since it can grow over
-time:
+(created from `config.default.json` on first use). The authoritative key
+list is this skill's own `config.schema.json` — if a base path for this
+skill was registered elsewhere in this file (e.g. alongside the
+`scripts/scan.js` invocation), `config.schema.json` lives in that same
+directory; read it before validating a key or reporting status, since it
+can grow over time and the list below can go stale. If no path was
+registered, the list below is a fallback snapshot — current as of when
+this snippet was last copied, but not guaranteed to match the real schema
+if it changed since:
 - `duplication_detection` — master on/off switch for the whole skill.
 - `hardcoded_text_extraction` — opt-in; extends the same rules to hardcoded
   text/string literals, not just code structure. Off by default.

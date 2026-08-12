@@ -249,6 +249,30 @@ Check current state:
   for marketplace-installed plugins nesting under an extra version
   directory (`.../duplication-guard/1.2.0/scripts/scan.js`), which a naive
   fixed-depth path assumption would miss.
+- **Cursor and Codex have no equivalent of `SKILL.md`'s automatic
+  `config.schema.json` location — they rely on one-time manual
+  registration instead, deliberately.** `AGENTS.md.snippet.md` (the
+  behavioral content Cursor/Codex actually follow) tells the agent to
+  check `config.schema.json` for the authoritative config-key list before
+  validating a key or reporting status, but that instruction has no
+  location baked in — Cursor/Codex have neither `${CLAUDE_PLUGIN_ROOT}`
+  nor any plugin-install convention for `SKILL.md`'s multi-step resolution
+  to fall back through. Building an equivalent auto-discovery mechanism
+  for those tools was considered and rejected: `adapters/cursor.md` and
+  `adapters/codex.md` already ask the user to register one absolute path
+  for `scripts/scan.js` at setup time (there's no way around this — the
+  scanner has to be invoked from *somewhere*), and `config.schema.json` /
+  `config.default.json` live in that same directory, so the existing
+  registered path already covers all three files without asking the user
+  to configure anything twice. The decided fallback for the case where no
+  path was ever registered: `AGENTS.md.snippet.md` inlines the current key
+  list directly (with descriptions), explicitly labeled as a
+  possibly-stale snapshot rather than the authoritative source — good
+  enough for simple toggle/status requests, with a clear pointer back to
+  the real file once a path exists. This is the same class of bug as an
+  earlier round's fix for `SKILL.md` itself (an instruction that
+  presupposes a file location the agent isn't actually given), just
+  propagated to the two adapters that never got it.
 
 ## Known limitations
 
