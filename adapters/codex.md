@@ -23,14 +23,22 @@ chat/session:
 
 ## Running the scanner: reference it in place — do not copy `scan.js` alone
 
-`scripts/scan.js` depends on the `ignore` npm package (see this skill's own
-`README.md` → "Install") to correctly apply `.gitignore` rules. That
-dependency lives in **this skill's own `node_modules/`**, found automatically
-by Node because `scan.js` sits right next to it. Copying just `scan.js` by
-itself into the target project (the old advice this file used to give)
-breaks that resolution: the script still runs and still prints valid JSON —
-it degrades gracefully rather than crashing — but `.gitignore` filtering
-silently stops working, with only a stderr warning to notice it by.
+`scripts/scan.js` depends on two npm packages, both of which need to sit
+right next to `scan.js` on disk:
+
+- **`ignore`** — to correctly apply `.gitignore` rules.
+- **`jscpd`** (as of v2.0.0) — the actual structural-duplicate-detection
+  engine, not an optional extra. Without it, `scan.js` silently falls back
+  to a narrower, JS/TS-only detector rather than the engine this project is
+  built around as of v2.0.0.
+
+Both dependencies live in **this skill's own `node_modules/`**, found
+automatically by Node because `scan.js` sits right next to it. Copying just
+`scan.js` by itself into the target project (the old advice this file used
+to give, before `jscpd` existed) breaks that resolution: the script still
+runs and still prints valid JSON — it degrades gracefully rather than
+crashing — but both dependencies silently stop working, with only a stderr
+warning to notice it by.
 
 Instead, add a line to `AGENTS.md` telling Codex to invoke the script from
 wherever this skill is actually installed, passing the target project's path
@@ -42,15 +50,23 @@ node /absolute/path/to/duplication-guard/scripts/scan.js .
 
 Replace `/absolute/path/to/duplication-guard` with wherever you placed this
 skill on disk, and run the command from the project root (or pass its
-absolute path instead of `.`). This keeps `node_modules/ignore` correctly
-resolved next to `scan.js` regardless of which project is being audited, and
-means there's nothing to re-copy or fall out of sync if the skill itself is
-later updated.
+absolute path instead of `.`). This keeps `node_modules/ignore` and
+`node_modules/.bin/jscpd` correctly resolved next to `scan.js` regardless of
+which project is being audited, and means there's nothing to re-copy or
+fall out of sync if the skill itself is later updated.
 
 If you'd rather Codex have a fully self-contained copy inside the target
 project's own repo, copy the whole skill directory over —
 `scripts/scan.js`, `package.json`, and `node_modules/` together, or run `npm
 install` in the destination after copying — never `scan.js` by itself.
+
+**If a dependency is missing**: `.gitignore` filtering stops working if
+`ignore` is missing; structural duplicate detection silently falls back to
+the narrower "legacy-js" engine if `jscpd` is missing or fails to run
+(check `report.structuralDuplicatesEngine` — `"legacy-js"` means the
+fallback ran). Have Codex check for a stderr warning after running the
+scan — these instructions won't surface it automatically the way `/audit`'s
+own step 0 does in Claude Code.
 
 Config file location is unchanged: `.duplication-guard/config.json` at the
 project root, seeded from `config.default.json`.

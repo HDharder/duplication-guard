@@ -400,7 +400,32 @@ function stripCommentsAwareOfStrings(source) {
 function normalizeForHash(source) {
   return stripCommentsAwareOfStrings(source)
     .replace(/(['"`])(?:(?=(\\?))\2.)*?\1/g, 'STR')
-    .replace(/\b\d+(\.\d+)?\b/g, 'NUM')
+    // Numeric literals are deliberately NOT blinded to a generic token,
+    // unlike identifiers and strings above. This was tested, not assumed:
+    // a project with many near-identical templated files that differ only
+    // in one numeric constant (e.g. 180 files generated from the same
+    // template with multipliers 1 through 5) used to collapse into a
+    // single legacy-js structuralDuplicates group spanning all 180 files —
+    // useless to review and expensive to report — because `* 1` through
+    // `* 5` all normalized to the same `NUM` token. Unlike a renamed
+    // identifier (SKILL.md's position, reaffirmed above: a rename doesn't
+    // change behavior, so blinding it is correct), a different numeric
+    // constant usually DOES change behavior — a 5% rate is not a 50% rate,
+    // even with identical surrounding code — so treating them as
+    // interchangeable for duplicate-detection purposes was never actually
+    // decided on its own merits; it rode along with string-blinding
+    // without separate scrutiny. The accepted cost of not blinding numbers:
+    // two blocks differing only in numeric-literal *formatting* with the
+    // same value (`100` vs `100.0`) no longer match — confirmed narrower in
+    // practice than the collapse-into-one-giant-group failure mode above,
+    // and this only affects legacy-js (the fallback used when jscpd is
+    // unavailable) — jscpd itself compares literal tokens directly and was
+    // never affected by this. String-literal blinding (STR, above) is
+    // intentionally left as-is: it went through this same scrutiny in an
+    // earlier round (see the UrlDiffer1/UrlDiffer2 fixture, a deliberately
+    // accepted raw candidate) and was kept for the same "catch by shape,
+    // let the agent's judgment filter differing literal content"
+    // philosophy — that decision isn't being revisited here.
     // Blind every non-keyword identifier to a generic `ID` token — including
     // call targets (`fetchUsers(` / `deleteAllOrders(` both become `ID(`).
     // An earlier revision preserved call-target names specifically, to stop

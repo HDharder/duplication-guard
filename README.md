@@ -418,6 +418,41 @@ aren't re-reported as regressions:
     have this specific failure mode (it never hashes the whole block; only
     the matched region matters), which is why its own threshold could
     safely move independently.
+- **`normalizeForHash` (the legacy-js engine only) no longer blinds numeric
+  literals to a generic token.** This was a real bug, found by direct
+  testing at a realistic scale (180 files templated from the same source,
+  differing only in one numeric constant each): `* 1` through `* 5` all
+  normalized to the same `NUM` token, collapsing all 180 files into a
+  single `structuralDuplicates` group — expensive to report and useless to
+  review, since the group's actual content was 5 genuinely different
+  multipliers, not one duplicate. This is architecturally different from
+  identifier-blinding (kept as-is, and deliberately — see the `ID`-blinding
+  comment above): a renamed identifier doesn't change behavior, so blinding
+  it is correct; a different numeric constant usually *does* change
+  behavior (a 5% rate is not a 50% rate, even with identical surrounding
+  code), so treating them as interchangeable was never actually decided on
+  its own merits — it rode along with string-literal blinding without
+  separate scrutiny until this was tested. Two options were tested before
+  deciding:
+  - **Stop blinding numbers (chosen)**: precise, and directly confirmed to
+    fix the 180-file collapse (splits cleanly into 5 groups of 36, one per
+    genuine multiplier). Accepted cost, also directly confirmed: two blocks
+    differing only in numeric-literal *formatting* with the same value
+    (`100` vs `100.0`) no longer match. Judged narrower in practice than the
+    collapse-into-one-giant-group failure mode, and this only affects
+    legacy-js — jscpd compares literal tokens directly and was never
+    affected by the original bug either way.
+  - **Keep blinding, add an oversized-group warning (rejected)**: doesn't
+    fix the underlying correctness problem (180 semantically-different files
+    are still hashed as "identical"), it only makes the resulting report
+    size visible after the fact via an arbitrary occurrence-count threshold.
+    Managing the symptom, not the cause — rejected once the first option was
+    confirmed to work with an acceptable, narrower tradeoff.
+  String-literal blinding (`STR`) is intentionally left as-is and was not
+  revisited here: it already went through this same scrutiny in an earlier
+  round (see the `UrlDiffer1`/`UrlDiffer2` fixture, a deliberately accepted
+  raw candidate) and was kept for the same "catch by shape, let the agent's
+  judgment filter differing literal content" philosophy.
 - **Repeated-string detection only counts repetition across different
   files.** A string hardcoded three times within the *same* file is not
   reported by `scripts/scan.js` (`findRepeatedStrings` counts distinct files
